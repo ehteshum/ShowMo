@@ -20,6 +20,8 @@
     activeDrm: document.getElementById('activeDrm'),
     proxyToggle: document.getElementById('proxyToggle'),
     retryBtn: document.getElementById('retryBtn'),
+    openVlcBtn: document.getElementById('openVlcBtn'),
+    overlayVlcBtn: document.getElementById('overlayVlcBtn'),
     shareBtn: document.getElementById('shareBtn'),
     shareBtnLabel: document.getElementById('shareBtnLabel'),
     backToCategoriesBtn: document.getElementById('backToCategoriesBtn'),
@@ -637,34 +639,106 @@
     els.shareBtnLabel.textContent = 'Share';
   }
 
-  async function copyCurrentChannelLink() {
-    if (!state.activeChannel) return;
-    const shareUrl = getChannelShareUrl(state.activeChannel);
-    let copied = false;
-
+  async function copyTextToClipboard(text) {
+    if (!text) return false;
     if (navigator.clipboard && window.isSecureContext) {
       try {
-        await navigator.clipboard.writeText(shareUrl);
-        copied = true;
+        await navigator.clipboard.writeText(text);
+        return true;
       } catch {
         // Fallback to textarea copy below
       }
     }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
 
-    if (!copied) {
-      const ta = document.createElement('textarea');
-      ta.value = shareUrl;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        copied = document.execCommand('copy');
-      } finally {
-        document.body.removeChild(ta);
+  function isSonyLivChannel(channel) {
+    if (!channel) return false;
+    if (/sonyliv/i.test(channel.group || '')) return true;
+    return hostMatchesList(channel.url, WORKER_BLOCKED_HOSTS);
+  }
+
+  function getChannelHeader(headers, targetKey) {
+    if (!headers) return '';
+    const lower = targetKey.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === lower && v) return v;
+    }
+    return '';
+  }
+
+  function buildVlcM3uContent(channel) {
+    const lines = ['#EXTM3U', `#EXTINF:-1,${channel.name || 'SonyLIV Stream'}`];
+    const ua = getChannelHeader(channel.headers, 'user-agent');
+    const ref = getChannelHeader(channel.headers, 'referer');
+    if (ua) lines.push(`#EXTVLCOPT:http-user-agent=${ua}`);
+    if (ref) lines.push(`#EXTVLCOPT:http-referrer=${ref}`);
+    lines.push(channel.url);
+    return `${lines.join('\n')}\n`;
+  }
+
+  function downloadVlcPlaylist(channel) {
+    const m3uText = buildVlcM3uContent(channel);
+    const blob = new Blob([m3uText], { type: 'audio/x-mpegurl;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `${channel.shareKey || 'sonyliv'}.m3u`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+  }
+
+  async function openChannelInVlc(channel) {
+    if (!channel) return;
+    stopPlaybackWatchdog();
+    state.isRecovering = false;
+    await teardownPlayers();
+    setOverlay('Opened for VLC — browser stream stopped to save server bandwidth', true);
+
+    const hasRequiredHeaders = Boolean(
+      getChannelHeader(channel.headers, 'user-agent') || getChannelHeader(channel.headers, 'referer')
+    );
+
+    await copyTextToClipboard(channel.url);
+
+    if (!hasRequiredHeaders) {
+      if (/android/i.test(navigator.userAgent)) {
+        const scheme = /^http:\/\//i.test(channel.url) ? 'http' : 'https';
+        const stripped = channel.url.replace(/^https?:\/\//i, '');
+        showToast('Launching VLC…', { accent: true });
+        window.location.href = `intent://${stripped}#Intent;scheme=${scheme};package=org.videolan.vlc;S.title=${encodeURIComponent(channel.name)};end`;
+        return;
+      }
+      if (isIosDevice()) {
+        showToast('Launching VLC…', { accent: true });
+        window.location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(channel.url)}`;
+        return;
       }
     }
+
+    downloadVlcPlaylist(channel);
+    showToast('Open the downloaded .m3u file in VLC (0 server bandwidth)', { accent: true, duration: 3200 });
+  }
+
+  async function copyCurrentChannelLink() {
+    if (!state.activeChannel) return;
+    const shareUrl = getChannelShareUrl(state.activeChannel);
+    const copied = await copyTextToClipboard(shareUrl);
 
     resetShareButtonLabel();
     if (copied) {
@@ -890,6 +964,9 @@
     els.activeFormat.textContent = channel.format;
     els.activeFormat.classList.remove('hidden');
     els.activeDrm.classList.toggle('hidden', !channel.clearKeys);
+    const isSonyLiv = isSonyLivChannel(channel);
+    els.openVlcBtn.classList.toggle('hidden', !isSonyLiv);
+    els.overlayVlcBtn.classList.toggle('hidden', !isSonyLiv);
 
     if (channel.logo) {
       els.activeLogo.src = channel.logo;
@@ -1315,6 +1392,14 @@
 
     els.retryBtn.addEventListener('click', () => {
       if (state.activeChannel) playChannel(state.activeChannel, { syncHistory: false });
+    });
+
+    els.openVlcBtn.addEventListener('click', () => {
+      if (state.activeChannel) openChannelInVlc(state.activeChannel);
+    });
+
+    els.overlayVlcBtn.addEventListener('click', () => {
+      if (state.activeChannel) openChannelInVlc(state.activeChannel);
     });
 
     els.shareBtn.addEventListener('click', () => {

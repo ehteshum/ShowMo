@@ -59,6 +59,15 @@
           <video id="video" controls playsinline autoplay></video>
           <div class="player-overlay hidden" id="playerOverlay">
             <p id="overlayMessage"></p>
+            <button type="button" id="overlayVlcBtn" class="btn-vlc hidden" title="Open stream directly in VLC (uses zero server bandwidth)">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2L7 19h10L12 2z"/>
+                <path d="M5 22h14"/>
+                <path d="M9.5 11h5"/>
+                <path d="M8.2 15.5h7.6"/>
+              </svg>
+              <span>Open in VLC</span>
+            </button>
           </div>
         </div>
 
@@ -82,6 +91,15 @@
               <span>Proxy</span>
             </label>
             <button type="button" id="retryBtn" class="btn-subtle hidden">Retry</button>
+            <button type="button" id="openVlcBtn" class="btn-subtle btn-vlc hidden" title="Open stream directly in VLC (0 server bandwidth)">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2L7 19h10L12 2z"/>
+                <path d="M5 22h14"/>
+                <path d="M9.5 11h5"/>
+                <path d="M8.2 15.5h7.6"/>
+              </svg>
+              <span>Open in VLC</span>
+            </button>
             <button type="button" id="shareBtn" class="btn-subtle btn-share" title="Copy direct link to this channel">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
