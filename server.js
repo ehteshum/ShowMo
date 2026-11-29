@@ -11,6 +11,11 @@ const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
 const DEFAULT_PLAYLIST_URL = 'https://himelop.short.gy/playlist.m3u';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const WORKER_PROXY_URL = (process.env.WORKER_PROXY_URL || '').trim().replace(/\/+$/, '');
+const FALLBACK_PROXY_URLS = (process.env.FALLBACK_PROXY_URL || process.env.HF_PROXY_URL || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const DISABLE_SERVER_PROXY = /^(1|true|yes)$/i.test((process.env.DISABLE_SERVER_PROXY || '').trim());
 
 const allowedStreamHosts = new Set();
 
@@ -33,6 +38,7 @@ const ALLOWED_HEADER_KEYS = new Set([
   'accept',
   'accept-language',
   'range',
+  'x-playback-session-id',
 ]);
 
 function setCorsHeaders(res) {
@@ -206,6 +212,9 @@ async function handlePlaylistApi(_reqUrl, res) {
       sourceUrl: finalUrl,
       etag: upstreamRes.headers.etag || null,
       workerProxyUrl: WORKER_PROXY_URL,
+      fallbackProxyUrl: FALLBACK_PROXY_URLS[0] || '',
+      fallbackProxyUrls: FALLBACK_PROXY_URLS,
+      serverProxyDisabled: DISABLE_SERVER_PROXY,
       fetchedAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -283,6 +292,10 @@ function rewriteM3u8Manifest(manifestText, baseUrl, encodedHeaders) {
 }
 
 async function handleProxyApi(req, reqUrl, res) {
+  if (DISABLE_SERVER_PROXY) {
+    sendJson(res, 403, { error: 'Server proxy disabled to preserve bandwidth' });
+    return;
+  }
   const target = reqUrl.searchParams.get('url');
   if (!target) {
     sendJson(res, 400, { error: 'Missing url query parameter' });

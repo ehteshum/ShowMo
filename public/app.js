@@ -40,16 +40,30 @@
     toast: document.getElementById('toast'),
   };
 
+  function parseProxyUrlList(raw) {
+    if (Array.isArray(raw)) {
+      return raw.map((s) => String(s || '').trim().replace(/\/+$/, '')).filter(Boolean);
+    }
+    return String(raw || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+  }
+
   const state = {
     channels: [],
     rawPlaylist: '',
-    workerProxyUrl: localStorage.getItem('showmo_worker_proxy_url') || '',
+    workerProxyUrl: (localStorage.getItem('showmo_worker_proxy_url') || '').replace(/\/+$/, ''),
+    fallbackProxyUrls: parseProxyUrlList(localStorage.getItem('showmo_fallback_proxy_url') || ''),
+    serverProxyDisabled: false,
     lastSyncedAt: null,
     activeChannel: null,
     selectedCategory: null,
     useProxy: false,
     proxyOverrides: new Map(),
-    serverProxyUrls: new Set(),
+    channelProxyTier: new Map(),
+    fallbackIndexByChannel: new Map(),
+    warmedProxyUrls: new Set(),
     fallbackStage: 'initial',
     pendingShareKey: new URLSearchParams(location.search).get('ch')?.trim() || '',
     shareFeedbackTimer: null,
@@ -100,27 +114,87 @@
     'edgecastcdn.net',
   ];
 
-  function isCorsBlockedHost(targetUrl) {
+  // Hosts blocked by Cloudflare Worker egress (Akamai 403) or wrapping Akamai variants.
+  const WORKER_BLOCKED_HOSTS = [
+    'akamaized.net',
+    'akamaihd.net',
+    'akamaistream.net',
+    'sonymtmnew-akamaized.pages.dev',
+  ];
+
+  function hostMatchesList(targetUrl, hostList) {
     try {
       const host = new URL(targetUrl).hostname.toLowerCase();
-      return CORS_BLOCKED_HOSTS.some(blocked => host === blocked || host.endsWith('.' + blocked));
+      return hostList.some((entry) => host === entry || host.endsWith('.' + entry));
     } catch {
       return false;
     }
+  }
+
+  function isCorsBlockedHost(targetUrl) {
+    return hostMatchesList(targetUrl, CORS_BLOCKED_HOSTS);
+  }
+
+  function isWorkerBlockedHost(targetUrl) {
+    return hostMatchesList(targetUrl, WORKER_BLOCKED_HOSTS);
+  }
+
+  function getFallbackProxyBase(channelUrl) {
+    if (!state.fallbackProxyUrls.length) return '';
+    const idx = state.fallbackIndexByChannel.get(channelUrl) || 0;
+    return state.fallbackProxyUrls[Math.min(idx, state.fallbackProxyUrls.length - 1)] || '';
+  }
+
+  function getEffectiveProxyTier(channelUrl, targetUrl = channelUrl) {
+    const explicit = state.channelProxyTier.get(channelUrl);
+    const workerBlocked = isIpHost(targetUrl) || isWorkerBlockedHost(targetUrl);
+
+    if (explicit === 'server') return 'server';
+    if (explicit === 'fallback') {
+      return state.fallbackProxyUrls.length > 0 ? 'fallback' : 'server';
+    }
+    if (explicit === 'worker') {
+      if (workerBlocked) {
+        return state.fallbackProxyUrls.length > 0 ? 'fallback' : 'server';
+      }
+      if (state.workerProxyUrl) return 'worker';
+      return state.fallbackProxyUrls.length > 0 ? 'fallback' : 'server';
+    }
+
+    if (workerBlocked) {
+      if (state.fallbackProxyUrls.length > 0) return 'fallback';
+      if (!isIpHost(targetUrl) && state.workerProxyUrl) return 'worker';
+      return 'server';
+    }
+
+    if (state.workerProxyUrl) return 'worker';
+    if (state.fallbackProxyUrls.length > 0) return 'fallback';
+    return 'server';
   }
 
   function buildStreamUrl(targetUrl, headers, rewrite = false) {
     if (!state.useProxy) return targetUrl;
     if (targetUrl.startsWith(`${location.origin}/api/proxy`)) return targetUrl;
     if (state.workerProxyUrl && targetUrl.startsWith(state.workerProxyUrl)) return targetUrl;
+    if (state.fallbackProxyUrls.some((base) => targetUrl.startsWith(base))) return targetUrl;
 
     const params = new URLSearchParams({ url: targetUrl });
     const encoded = encodeHeadersParam(headers);
     if (encoded) params.set('h', encoded);
     if (rewrite) params.set('rewrite', '1');
 
-    if (!state.serverProxyUrls.has(state.activeChannel?.url || '') && state.workerProxyUrl && !isIpHost(targetUrl)) {
+    const activeUrl = state.activeChannel?.url || targetUrl;
+    const tier = getEffectiveProxyTier(activeUrl, targetUrl);
+
+    if (tier === 'worker' && state.workerProxyUrl) {
       return `${state.workerProxyUrl}/?${params.toString()}`;
+    }
+    if (tier === 'fallback') {
+      const base = getFallbackProxyBase(activeUrl);
+      if (base) return `${base}/?${params.toString()}`;
+    }
+    if (state.serverProxyDisabled) {
+      return targetUrl;
     }
     return `/api/proxy?${params.toString()}`;
   }
@@ -128,8 +202,12 @@
   function unwrapProxyUrl(maybeProxyUrl) {
     try {
       const parsed = new URL(maybeProxyUrl, location.origin);
-      const workerOrigin = state.workerProxyUrl ? new URL(state.workerProxyUrl).origin : '';
-      if (parsed.pathname === '/api/proxy' || (workerOrigin && parsed.origin === workerOrigin)) {
+      const proxyOrigins = [];
+      if (state.workerProxyUrl) proxyOrigins.push(new URL(state.workerProxyUrl).origin);
+      for (const base of state.fallbackProxyUrls) {
+        proxyOrigins.push(new URL(base).origin);
+      }
+      if (parsed.pathname === '/api/proxy' || proxyOrigins.includes(parsed.origin)) {
         return parsed.searchParams.get('url') || maybeProxyUrl;
       }
     } catch {
@@ -491,43 +569,44 @@
       return false;
     }
 
-    const canUseWorker = Boolean(state.workerProxyUrl && !isIpHost(channel.url));
-    // For CDN hosts that always block CORS on direct browser requests (e.g. akamaized.net),
-    // skip the 'direct' stage entirely — it will never work and only wastes time before
-    // falling through to the server proxy which burns Render bandwidth.
+    const tier = getEffectiveProxyTier(channel.url, channel.url);
     const mustProxy = isCorsBlockedHost(channel.url);
 
-    if (state.fallbackStage === 'initial' && state.useProxy && /^https:\/\//i.test(channel.url) && !mustProxy) {
+    // 1. If Cloudflare Worker failed on an HTTPS stream that isn't known CORS-blocked, try direct first.
+    if (
+      state.fallbackStage === 'initial' &&
+      state.useProxy &&
+      tier === 'worker' &&
+      /^https:\/\//i.test(channel.url) &&
+      !mustProxy
+    ) {
       state.proxyOverrides.set(channel.url, false);
       showToast('Switched to direct connection');
       playChannel(channel, { overlayText: 'Trying direct connection…', fallbackStage: 'direct', syncHistory: false });
       return true;
     }
 
-    // For mustProxy hosts, 'initial' proxy fail should retry with Worker (not direct, not server).
-    // If the Worker itself is unavailable, then fall through to server proxy.
+    // 2. If another external fallback proxy (e.g. Hugging Face Space) is available, try it before Render.
+    const currentFallbackIdx = state.fallbackIndexByChannel.get(channel.url) || 0;
+    const nextFallbackIdx =
+      tier === 'fallback' && state.fallbackStage !== 'direct' ? currentFallbackIdx + 1 : 0;
     if (
-      mustProxy &&
-      state.fallbackStage === 'initial' &&
-      canUseWorker &&
-      !state.serverProxyUrls.has(channel.url)
+      state.fallbackProxyUrls.length > 0 &&
+      nextFallbackIdx < state.fallbackProxyUrls.length &&
+      state.fallbackStage !== 'server'
     ) {
-      // Worker was already used (useProxy=true + workerProxyUrl set) — it failed.
-      // Don't try direct; go straight to server proxy.
-      state.serverProxyUrls.add(channel.url);
       state.proxyOverrides.set(channel.url, true);
-      showToast('Switched to server proxy');
-      playChannel(channel, { overlayText: 'Trying server proxy…', fallbackStage: 'server', syncHistory: false });
+      state.channelProxyTier.set(channel.url, 'fallback');
+      state.fallbackIndexByChannel.set(channel.url, nextFallbackIdx);
+      showToast('Switched to external proxy');
+      playChannel(channel, { overlayText: 'Trying external proxy…', fallbackStage: 'fallback', syncHistory: false });
       return true;
     }
 
-    if (
-      (state.fallbackStage === 'direct' || (state.fallbackStage === 'initial' && state.useProxy)) &&
-      canUseWorker &&
-      !state.serverProxyUrls.has(channel.url)
-    ) {
-      state.serverProxyUrls.add(channel.url);
+    // 3. Last resort: Render server proxy (unless explicitly disabled to preserve Render bandwidth).
+    if (!state.serverProxyDisabled && state.fallbackStage !== 'server' && tier !== 'server') {
       state.proxyOverrides.set(channel.url, true);
+      state.channelProxyTier.set(channel.url, 'server');
       showToast('Switched to server proxy');
       playChannel(channel, { overlayText: 'Trying server proxy…', fallbackStage: 'server', syncHistory: false });
       return true;
@@ -1125,6 +1204,14 @@
     }
   }
 
+  function warmFallbackProxies() {
+    for (const base of state.fallbackProxyUrls) {
+      if (state.warmedProxyUrls.has(base)) continue;
+      state.warmedProxyUrls.add(base);
+      fetch(`${base}/health`, { mode: 'cors', cache: 'no-store' }).catch(() => {});
+    }
+  }
+
   async function fetchPlaylistText() {
     try {
       const res = await fetch(`/api/playlist?t=${Date.now()}`, { cache: 'no-store' });
@@ -1133,12 +1220,19 @@
         if (typeof data.workerProxyUrl === 'string' && data.workerProxyUrl) {
           state.workerProxyUrl = data.workerProxyUrl.replace(/\/+$/, '');
         }
+        const serverFallbacks = parseProxyUrlList(data.fallbackProxyUrls || data.fallbackProxyUrl || '');
+        if (serverFallbacks.length > 0) {
+          state.fallbackProxyUrls = serverFallbacks;
+        }
+        state.serverProxyDisabled = Boolean(data.serverProxyDisabled);
+        warmFallbackProxies();
         if (typeof data.playlist === 'string') return data.playlist;
       }
     } catch {
       // Fallback for static hosting without local server
     }
 
+    warmFallbackProxies();
     const direct = await fetch(`${PLAYLIST_URL}?t=${Date.now()}`, { cache: 'no-store' });
     if (!direct.ok) {
       throw new Error(`HTTP ${direct.status}`);

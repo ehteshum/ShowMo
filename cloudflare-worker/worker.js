@@ -7,6 +7,7 @@ const ALLOWED_HEADER_KEYS = new Set([
   'accept',
   'accept-language',
   'range',
+  'x-playback-session-id',
 ]);
 
 function corsHeaders(origin = '*') {
