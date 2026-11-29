@@ -19,7 +19,10 @@ const DISABLE_SERVER_PROXY = /^(1|true|yes)$/i.test((process.env.DISABLE_SERVER_
 
 const allowedStreamHosts = new Set();
 let lastPlaylistSeedAt = 0;
+let cachedPlaylistText = '';
+let cachedPlaylistAt = 0;
 
+const HIDDEN_CATEGORIES = new Set(["hop's premium playlist"]);
 const ALWAYS_ALLOWED_CDN_SUFFIXES = ['.akamaized.net', '.akamaihd.net', '.akamaistream.net'];
 
 function isAllowedStreamHost(hostname) {
@@ -215,6 +218,8 @@ async function handlePlaylistApi(_reqUrl, res) {
     }
 
     registerHostsFromText(text);
+    cachedPlaylistText = text;
+    cachedPlaylistAt = Date.now();
 
     sendJson(res, 200, {
       playlist: text,
@@ -243,8 +248,175 @@ async function seedAllowedHostsIfNeeded(force = false) {
     const { upstreamRes } = await requestWithRedirects(DEFAULT_PLAYLIST_URL);
     const text = await readStreamText(upstreamRes);
     registerHostsFromText(text);
+    cachedPlaylistText = text;
+    cachedPlaylistAt = Date.now();
   } catch {
     // Ignore seed failure; /api/playlist will retry
+  }
+}
+
+function slugifyChannelName(name) {
+  const clean = (name || '')
+    .replace(/&amp;/gi, 'and')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'channel';
+}
+
+function parseM3uChannelsForVlc(content) {
+  const lines = content.split(/\r?\n/);
+  const channels = [];
+  const usedSlugs = new Map();
+  let pending = { name: '', group: 'General', headers: {} };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.startsWith('#EXTINF:')) {
+      const body = line.slice(8);
+      let inQuotes = false;
+      let commaIndex = -1;
+      for (let i = 0; i < body.length; i++) {
+        if (body[i] === '"') inQuotes = !inQuotes;
+        else if (body[i] === ',' && !inQuotes) {
+          commaIndex = i;
+          break;
+        }
+      }
+      const attrPart = commaIndex >= 0 ? body.slice(0, commaIndex) : body;
+      const titlePart = commaIndex >= 0 ? body.slice(commaIndex + 1).trim() : '';
+      const attrs = {};
+      const regex = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+      let match;
+      while ((match = regex.exec(attrPart)) !== null) {
+        attrs[match[1].toLowerCase()] = match[2];
+      }
+      pending.name = titlePart || attrs['tvg-name'] || 'Untitled Channel';
+      pending.group = attrs['group-title'] || 'General';
+      continue;
+    }
+
+    if (line.startsWith('#EXTHTTP:')) {
+      try {
+        const parsed = JSON.parse(line.slice(9));
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string') pending.headers[k] = v;
+        }
+      } catch {
+        // Ignore malformed #EXTHTTP
+      }
+      continue;
+    }
+
+    if (line.startsWith('#EXTVLCOPT:')) {
+      const opt = line.slice(11);
+      const eqIdx = opt.indexOf('=');
+      if (eqIdx > 0) {
+        const k = opt.slice(0, eqIdx).trim().toLowerCase();
+        const v = opt.slice(eqIdx + 1).trim();
+        if (k === 'http-user-agent') pending.headers['User-Agent'] = v;
+        if (k === 'http-referrer') pending.headers['Referer'] = v;
+        if (k === 'http-origin') pending.headers['Origin'] = v;
+      }
+      continue;
+    }
+
+    if (line.startsWith('#')) continue;
+
+    if (/^https?:\/\//i.test(line)) {
+      const pipeIdx = line.indexOf('|');
+      const cleanUrl = pipeIdx >= 0 ? line.slice(0, pipeIdx).trim() : line;
+      if (pipeIdx >= 0) {
+        const rawParams = line.slice(pipeIdx + 1).trim();
+        for (const pair of rawParams.split('&')) {
+          const eqIdx = pair.indexOf('=');
+          if (eqIdx > 0) {
+            const hk = decodeURIComponent(pair.slice(0, eqIdx).trim());
+            const hv = decodeURIComponent(pair.slice(eqIdx + 1).trim());
+            if (hk && hv) pending.headers[hk] = hv;
+          }
+        }
+      }
+      const group = (pending.group || 'General').trim();
+      if (!HIDDEN_CATEGORIES.has(group.toLowerCase())) {
+        const channelName = pending.name || `Channel ${channels.length + 1}`;
+        const baseSlug = slugifyChannelName(channelName);
+        const seenCount = (usedSlugs.get(baseSlug) || 0) + 1;
+        usedSlugs.set(baseSlug, seenCount);
+        const shareKey = seenCount === 1 ? baseSlug : `${baseSlug}-${seenCount}`;
+        channels.push({
+          name: channelName,
+          shareKey,
+          url: cleanUrl,
+          headers: pending.headers,
+        });
+      }
+      pending = { name: '', group: 'General', headers: {} };
+    }
+  }
+  return channels;
+}
+
+function getHeaderCI(headers, keyLower) {
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (k.toLowerCase() === keyLower && v) return v;
+  }
+  return '';
+}
+
+async function handleVlcM3uApi(req, reqUrl, res) {
+  let rawSlug = reqUrl.searchParams.get('ch') || '';
+  if (!rawSlug && reqUrl.pathname.startsWith('/api/vlc/')) {
+    rawSlug = decodeURIComponent(reqUrl.pathname.slice('/api/vlc/'.length)).replace(/\.m3u$/i, '');
+  }
+  const slug = rawSlug.trim().toLowerCase();
+  if (!slug) {
+    sendJson(res, 400, { error: 'Missing channel slug' });
+    return;
+  }
+
+  try {
+    if (!cachedPlaylistText || Date.now() - cachedPlaylistAt > 30000) {
+      const { upstreamRes } = await requestWithRedirects(DEFAULT_PLAYLIST_URL, {
+        'Cache-Control': 'no-cache',
+      });
+      const text = await readStreamText(upstreamRes);
+      registerHostsFromText(text);
+      cachedPlaylistText = text;
+      cachedPlaylistAt = Date.now();
+    }
+
+    const channels = parseM3uChannelsForVlc(cachedPlaylistText);
+    const channel =
+      channels.find((ch) => ch.shareKey === slug) ||
+      channels.find((ch) => ch.name.toLowerCase() === slug);
+
+    if (!channel) {
+      sendJson(res, 404, { error: 'Channel not found' });
+      return;
+    }
+
+    const lines = ['#EXTM3U', `#EXTINF:-1,${channel.name}`];
+    const ua = getHeaderCI(channel.headers, 'user-agent');
+    const ref = getHeaderCI(channel.headers, 'referer');
+    if (ua) lines.push(`#EXTVLCOPT:http-user-agent=${ua}`);
+    if (ref) lines.push(`#EXTVLCOPT:http-referrer=${ref}`);
+    lines.push(channel.url);
+    const body = `${lines.join('\n')}\n`;
+
+    setCorsHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': 'audio/x-mpegurl; charset=utf-8',
+      'Content-Disposition': `inline; filename="${channel.shareKey}.m3u"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  } catch (err) {
+    sendJson(res, 502, { error: err.message || 'Failed to build VLC playlist' });
   }
 }
 
@@ -452,6 +624,11 @@ const server = http.createServer(async (req, res) => {
 
   if (reqUrl.pathname === '/api/playlist') {
     await handlePlaylistApi(reqUrl, res);
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/vlc' || reqUrl.pathname.startsWith('/api/vlc/')) {
+    await handleVlcM3uApi(req, reqUrl, res);
     return;
   }
 

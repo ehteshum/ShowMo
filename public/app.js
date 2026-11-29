@@ -667,6 +667,7 @@
 
   function isSonyLivChannel(channel) {
     if (!channel) return false;
+    if (channel.format === 'DASH' || channel.clearKeys) return false;
     if (/sonyliv/i.test(channel.group || '')) return true;
     return hostMatchesList(channel.url, WORKER_BLOCKED_HOSTS);
   }
@@ -703,6 +704,11 @@
     setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
   }
 
+  function getVlcPlaylistUrl(channel) {
+    const slug = encodeURIComponent(channel.shareKey || 'stream');
+    return `${location.origin}/api/vlc/${slug}.m3u`;
+  }
+
   async function openChannelInVlc(channel) {
     if (!channel) return;
     stopPlaybackWatchdog();
@@ -713,26 +719,31 @@
     const hasRequiredHeaders = Boolean(
       getChannelHeader(channel.headers, 'user-agent') || getChannelHeader(channel.headers, 'referer')
     );
+    const hasHttpOrigin = /^https?:$/i.test(location.protocol);
+    const vlcM3uUrl = hasHttpOrigin ? getVlcPlaylistUrl(channel) : '';
 
-    await copyTextToClipboard(channel.url);
+    // Copy stream URL (or server .m3u URL when custom headers are required) for quick paste into VLC.
+    await copyTextToClipboard(hasRequiredHeaders && vlcM3uUrl ? vlcM3uUrl : channel.url);
 
-    if (!hasRequiredHeaders) {
-      if (/android/i.test(navigator.userAgent)) {
-        const scheme = /^http:\/\//i.test(channel.url) ? 'http' : 'https';
-        const stripped = channel.url.replace(/^https?:\/\//i, '');
-        showToast('Launching VLC…', { accent: true });
-        window.location.href = `intent://${stripped}#Intent;scheme=${scheme};package=org.videolan.vlc;S.title=${encodeURIComponent(channel.name)};end`;
-        return;
-      }
-      if (isIosDevice()) {
-        showToast('Launching VLC…', { accent: true });
-        window.location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(channel.url)}`;
-        return;
-      }
+    if (/android/i.test(navigator.userAgent)) {
+      const targetUrl = hasRequiredHeaders && vlcM3uUrl ? vlcM3uUrl : channel.url;
+      const scheme = /^http:\/\//i.test(targetUrl) ? 'http' : 'https';
+      const stripped = targetUrl.replace(/^https?:\/\//i, '');
+      const typePart = hasRequiredHeaders && vlcM3uUrl ? 'type=audio/x-mpegurl;' : '';
+      showToast('Launching VLC…', { accent: true });
+      window.location.href = `intent://${stripped}#Intent;scheme=${scheme};${typePart}package=org.videolan.vlc;action=android.intent.action.VIEW;S.title=${encodeURIComponent(channel.name)};end`;
+      return;
+    }
+
+    if (isIosDevice()) {
+      const targetUrl = hasRequiredHeaders && vlcM3uUrl ? vlcM3uUrl : channel.url;
+      showToast('Launching VLC…', { accent: true });
+      window.location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(targetUrl)}`;
+      return;
     }
 
     downloadVlcPlaylist(channel);
-    showToast('Open the downloaded .m3u file in VLC (0 server bandwidth)', { accent: true, duration: 3200 });
+    showToast('Opened .m3u (enable "Always open" in Chrome to auto-launch VLC)', { accent: true, duration: 3600 });
   }
 
   async function copyCurrentChannelLink() {
