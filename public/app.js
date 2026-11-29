@@ -89,6 +89,26 @@
     }
   }
 
+  // Hosts known to block CORS on direct browser fetch — always need a proxy.
+  // Direct connection will always fail for these; skip that fallback stage entirely.
+  const CORS_BLOCKED_HOSTS = [
+    'akamaized.net',
+    'akamaihd.net',
+    'akamaistream.net',
+    'level3.net',
+    'llnwd.net',
+    'edgecastcdn.net',
+  ];
+
+  function isCorsBlockedHost(targetUrl) {
+    try {
+      const host = new URL(targetUrl).hostname.toLowerCase();
+      return CORS_BLOCKED_HOSTS.some(blocked => host === blocked || host.endsWith('.' + blocked));
+    } catch {
+      return false;
+    }
+  }
+
   function buildStreamUrl(targetUrl, headers, rewrite = false) {
     if (!state.useProxy) return targetUrl;
     if (targetUrl.startsWith(`${location.origin}/api/proxy`)) return targetUrl;
@@ -472,10 +492,32 @@
     }
 
     const canUseWorker = Boolean(state.workerProxyUrl && !isIpHost(channel.url));
-    if (state.fallbackStage === 'initial' && state.useProxy && /^https:\/\//i.test(channel.url)) {
+    // For CDN hosts that always block CORS on direct browser requests (e.g. akamaized.net),
+    // skip the 'direct' stage entirely — it will never work and only wastes time before
+    // falling through to the server proxy which burns Render bandwidth.
+    const mustProxy = isCorsBlockedHost(channel.url);
+
+    if (state.fallbackStage === 'initial' && state.useProxy && /^https:\/\//i.test(channel.url) && !mustProxy) {
       state.proxyOverrides.set(channel.url, false);
       showToast('Switched to direct connection');
       playChannel(channel, { overlayText: 'Trying direct connection…', fallbackStage: 'direct', syncHistory: false });
+      return true;
+    }
+
+    // For mustProxy hosts, 'initial' proxy fail should retry with Worker (not direct, not server).
+    // If the Worker itself is unavailable, then fall through to server proxy.
+    if (
+      mustProxy &&
+      state.fallbackStage === 'initial' &&
+      canUseWorker &&
+      !state.serverProxyUrls.has(channel.url)
+    ) {
+      // Worker was already used (useProxy=true + workerProxyUrl set) — it failed.
+      // Don't try direct; go straight to server proxy.
+      state.serverProxyUrls.add(channel.url);
+      state.proxyOverrides.set(channel.url, true);
+      showToast('Switched to server proxy');
+      playChannel(channel, { overlayText: 'Trying server proxy…', fallbackStage: 'server', syncHistory: false });
       return true;
     }
 
