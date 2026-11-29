@@ -10,6 +10,8 @@ pinned: false
 
 # ShowMo Fallback Proxy (Hugging Face Spaces)
 
+> **Note:** Hugging Face now restricts new Docker Spaces to paid/PRO accounts. For a 100% free, no-credit-card alternative (100 GB/month), deploy this repo directly on **Vercel** (`api/proxy.mjs` + `vercel.json`).
+
 Lightweight zero-dependency Node.js CORS streaming proxy for ShowMo.
 Designed to offload CORS-blocked CDN streams (such as SonyLIV `akamaized.net`) and raw-IP streams from Render's 5 GB/month free tier.
 
