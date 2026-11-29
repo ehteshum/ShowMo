@@ -18,6 +18,15 @@ const FALLBACK_PROXY_URLS = (process.env.FALLBACK_PROXY_URL || process.env.HF_PR
 const DISABLE_SERVER_PROXY = /^(1|true|yes)$/i.test((process.env.DISABLE_SERVER_PROXY || '').trim());
 
 const allowedStreamHosts = new Set();
+let lastPlaylistSeedAt = 0;
+
+const ALWAYS_ALLOWED_CDN_SUFFIXES = ['.akamaized.net', '.akamaihd.net', '.akamaistream.net'];
+
+function isAllowedStreamHost(hostname) {
+  const lower = hostname.toLowerCase();
+  if (allowedStreamHosts.has(lower)) return true;
+  return ALWAYS_ALLOWED_CDN_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -225,8 +234,11 @@ async function handlePlaylistApi(_reqUrl, res) {
   }
 }
 
-async function seedAllowedHostsIfNeeded() {
-  if (allowedStreamHosts.size > 0) return;
+async function seedAllowedHostsIfNeeded(force = false) {
+  const now = Date.now();
+  if (!force && allowedStreamHosts.size > 0) return;
+  if (force && now - lastPlaylistSeedAt < 60000) return;
+  lastPlaylistSeedAt = now;
   try {
     const { upstreamRes } = await requestWithRedirects(DEFAULT_PLAYLIST_URL);
     const text = await readStreamText(upstreamRes);
@@ -251,13 +263,20 @@ function isHlsPlaylist(targetUrl, contentType = '', text = '') {
   return text.trimStart().startsWith('#EXTM3U');
 }
 
-function makeProxyHref(targetUrl, encodedHeaders) {
-  const params = new URLSearchParams({ url: targetUrl, rewrite: '1' });
-  if (encodedHeaders) params.set('h', encodedHeaders);
-  return `/api/proxy?${params.toString()}`;
+function getPublicOrigin(req) {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto = protoHeader ? String(protoHeader).split(',')[0].trim() : 'http';
+  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`;
 }
 
-function rewriteM3u8Manifest(manifestText, baseUrl, encodedHeaders) {
+function makeProxyHref(publicOrigin, targetUrl, encodedHeaders) {
+  const params = new URLSearchParams({ url: targetUrl, rewrite: '1' });
+  if (encodedHeaders) params.set('h', encodedHeaders);
+  return `${publicOrigin}/api/proxy?${params.toString()}`;
+}
+
+function rewriteM3u8Manifest(manifestText, baseUrl, publicOrigin, encodedHeaders) {
   return manifestText
     .split(/\r?\n/)
     .map((line) => {
@@ -269,7 +288,7 @@ function rewriteM3u8Manifest(manifestText, baseUrl, encodedHeaders) {
             const abs = new URL(rawUri, baseUrl).toString();
             if (/^https?:\/\//i.test(abs)) {
               allowedStreamHosts.add(new URL(abs).hostname.toLowerCase());
-              return `URI="${makeProxyHref(abs, encodedHeaders)}"`;
+              return `URI="${makeProxyHref(publicOrigin, abs, encodedHeaders)}"`;
             }
           } catch {
             // Keep original URI if invalid
@@ -281,7 +300,7 @@ function rewriteM3u8Manifest(manifestText, baseUrl, encodedHeaders) {
         const abs = new URL(trimmed, baseUrl).toString();
         if (/^https?:\/\//i.test(abs)) {
           allowedStreamHosts.add(new URL(abs).hostname.toLowerCase());
-          return makeProxyHref(abs, encodedHeaders);
+          return makeProxyHref(publicOrigin, abs, encodedHeaders);
         }
       } catch {
         // Keep original line if invalid
@@ -311,7 +330,10 @@ async function handleProxyApi(req, reqUrl, res) {
   }
 
   await seedAllowedHostsIfNeeded();
-  if (!allowedStreamHosts.has(parsedTarget.hostname.toLowerCase())) {
+  if (!isAllowedStreamHost(parsedTarget.hostname)) {
+    await seedAllowedHostsIfNeeded(true);
+  }
+  if (!isAllowedStreamHost(parsedTarget.hostname)) {
     sendJson(res, 403, { error: 'Host not in playlist allowlist' });
     return;
   }
@@ -322,6 +344,9 @@ async function handleProxyApi(req, reqUrl, res) {
     customHeaders.Range = req.headers.range;
   }
   const shouldRewrite = reqUrl.searchParams.get('rewrite') === '1';
+  if (shouldRewrite) {
+    customHeaders['Accept-Encoding'] = 'identity';
+  }
 
   try {
     const { upstreamRes, finalUrl } = await requestWithRedirects(target, customHeaders, 6, true);
@@ -337,11 +362,16 @@ async function handleProxyApi(req, reqUrl, res) {
       passHeaders['cache-control'] = 'no-store';
     }
 
-    if (!upstreamRes.headers['content-encoding'] && isManifestResponse(finalUrl, passHeaders['content-type'])) {
+    if (
+      req.method === 'GET' &&
+      (upstreamRes.statusCode || 500) < 400 &&
+      !upstreamRes.headers['content-encoding'] &&
+      isManifestResponse(finalUrl, passHeaders['content-type'])
+    ) {
       let manifestText = await readStreamText(upstreamRes);
       registerHostsFromText(manifestText);
       if (shouldRewrite && isHlsPlaylist(finalUrl, passHeaders['content-type'], manifestText)) {
-        manifestText = rewriteM3u8Manifest(manifestText, finalUrl, encodedHeaders);
+        manifestText = rewriteM3u8Manifest(manifestText, finalUrl, getPublicOrigin(req), encodedHeaders);
       }
       delete passHeaders['content-length'];
       res.writeHead(upstreamRes.statusCode || 200, passHeaders);
@@ -350,10 +380,17 @@ async function handleProxyApi(req, reqUrl, res) {
     }
 
     res.writeHead(upstreamRes.statusCode || 200, passHeaders);
+    if (req.method === 'HEAD') {
+      upstreamRes.resume();
+      res.end();
+      return;
+    }
     upstreamRes.pipe(res);
-    req.on('close', () => {
+    const cleanup = () => {
       if (!upstreamRes.destroyed) upstreamRes.destroy();
-    });
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   } catch (err) {
     if (!res.headersSent) {
       sendJson(res, 502, { error: err.message || 'Proxy error' });
@@ -408,12 +445,17 @@ const server = http.createServer(async (req, res) => {
 
   const reqUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
+  if (reqUrl.pathname === '/health') {
+    sendJson(res, 200, { status: 'ok', service: 'showmo' });
+    return;
+  }
+
   if (reqUrl.pathname === '/api/playlist') {
     await handlePlaylistApi(reqUrl, res);
     return;
   }
 
-  if (reqUrl.pathname === '/api/proxy') {
+  if (reqUrl.pathname === '/api/proxy' || (reqUrl.pathname === '/' && reqUrl.searchParams.has('url'))) {
     await handleProxyApi(req, reqUrl, res);
     return;
   }
