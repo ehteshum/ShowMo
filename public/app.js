@@ -1111,23 +1111,17 @@
   function createCategoryCard(cat, onSelect) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = cat.name === ALL_CHANNELS_CATEGORY ? 'category-card featured' : 'category-card';
-
-    const main = document.createElement('span');
-    main.className = 'category-card-main';
-
-    const icon = createCategoryIcon(cat.name);
+    btn.className = cat.name === ALL_CHANNELS_CATEGORY ? 'category-row featured' : 'category-row';
 
     const name = document.createElement('span');
-    name.className = 'category-card-name';
+    name.className = 'category-row-name';
     name.textContent = cat.name;
 
     const count = document.createElement('span');
-    count.className = 'category-card-count';
+    count.className = 'category-row-count';
     count.textContent = `${cat.count} ${cat.count === 1 ? 'channel' : 'channels'}`;
 
-    main.append(icon, name);
-    btn.append(main, count);
+    btn.append(name, count);
     btn.addEventListener('click', () => onSelect(cat.name));
     return btn;
   }
@@ -1143,12 +1137,13 @@
     }
 
     const showingChannels = Boolean(state.selectedCategory || query);
+    els.browseView.classList.toggle('showing-channels', showingChannels);
     els.browseBackBtn.classList.toggle('hidden', !state.selectedCategory);
     els.browseTitle.textContent = state.selectedCategory
       ? state.selectedCategory
       : query
         ? 'Search results'
-        : 'Live channels';
+        : 'Channels';
 
     els.categoryGrid.classList.toggle('hidden', showingChannels);
     els.browseChannelList.classList.toggle('hidden', !showingChannels);
@@ -1156,19 +1151,19 @@
     if (!showingChannels) {
       if (els.browseLead) {
         els.browseLead.textContent = state.channels.length
-          ? `Browse ${groupCount} ${groupCount === 1 ? 'category' : 'categories'} or search all ${state.channels.length} live feeds.`
-          : 'Loading live channel directory…';
+          ? `${groupCount} ${groupCount === 1 ? 'category' : 'categories'}, ${state.channels.length} live feeds`
+          : 'Loading channels…';
       }
 
       els.categoryGrid.innerHTML = '';
       if (categories.length === 0) {
         const frag = document.createDocumentFragment();
-        for (let i = 0; i < 6; i++) {
-          const card = document.createElement('div');
-          card.className = i === 0 ? 'skeleton-card skeleton-featured' : 'skeleton-card';
-          card.setAttribute('aria-hidden', 'true');
-          card.innerHTML = '<span class="skeleton-line wide"></span><span class="skeleton-line short"></span>';
-          frag.appendChild(card);
+        for (let i = 0; i < 5; i++) {
+          const row = document.createElement('div');
+          row.className = 'skeleton-row';
+          row.setAttribute('aria-hidden', 'true');
+          row.innerHTML = '<span class="skeleton-line wide"></span><span class="skeleton-line short"></span>';
+          frag.appendChild(row);
         }
         els.categoryGrid.appendChild(frag);
         return;
@@ -1192,7 +1187,7 @@
       if (query) {
         els.browseLead.textContent = `${filtered.length} matching ${filtered.length === 1 ? 'channel' : 'channels'} for "${rawQuery}"`;
       } else {
-        els.browseLead.textContent = `${filtered.length} ${filtered.length === 1 ? 'channel' : 'channels'} ready to watch`;
+        els.browseLead.textContent = `${filtered.length} ${filtered.length === 1 ? 'channel' : 'channels'}`;
       }
     }
 
@@ -1208,7 +1203,7 @@
       if (query) {
         const clearBtn = document.createElement('button');
         clearBtn.type = 'button';
-        clearBtn.className = 'btn-ghost';
+        clearBtn.className = 'btn-outline';
         clearBtn.textContent = 'Clear search';
         clearBtn.addEventListener('click', () => {
           els.browseSearch.value = '';
@@ -1254,8 +1249,6 @@
         btn.type = 'button';
         btn.className = 'channel-item';
 
-        const icon = createCategoryIcon(cat.name);
-
         const meta = document.createElement('span');
         meta.className = 'channel-meta';
 
@@ -1268,7 +1261,7 @@
         count.textContent = String(cat.count);
 
         meta.appendChild(name);
-        btn.append(icon, meta, count);
+        btn.append(meta, count);
         btn.addEventListener('click', () => {
           state.selectedCategory = cat.name;
           renderSidebar();
@@ -1291,7 +1284,7 @@
       if (query) {
         const clearBtn = document.createElement('button');
         clearBtn.type = 'button';
-        clearBtn.className = 'btn-ghost';
+        clearBtn.className = 'btn-outline';
         clearBtn.textContent = 'Clear filter';
         clearBtn.addEventListener('click', () => {
           els.searchInput.value = '';
