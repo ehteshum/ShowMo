@@ -150,8 +150,12 @@ input {
 
 .brand-sub {
   font-size: 12px;
-  font-weight: 400;
-  color: var(--ink-faint);
+  font-weight: 500;
+  color: #E8E8E8;
+  letter-spacing: 0.01em;
+  text-shadow:
+    0 0 8px rgba(255, 255, 255, 0.55),
+    0 0 18px rgba(255, 255, 255, 0.28);
 }
 
 .topbar-right {
@@ -394,6 +398,34 @@ input {
   padding-inline: 12px;
 }
 
+.category-row-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.category-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--ink-faint);
+  flex-shrink: 0;
+  transition: color 0.14s ease;
+}
+
+.category-row.featured .category-icon {
+  color: var(--ink-muted);
+}
+
+.category-row:hover .category-icon,
+.channel-item:hover .category-icon {
+  color: var(--ink);
+}
+
 .category-row-name {
   font-size: 16px;
   font-weight: 500;
@@ -405,7 +437,35 @@ input {
   min-width: 0;
 }
 
-.category-row.featured .category-row-name {
+.category-row.featured .category-row-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.category-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--ink-faint);
+  flex-shrink: 0;
+  transition: color 0.14s ease;
+}
+
+.category-row.featured .category-icon {
+  color: var(--ink-muted);
+}
+
+.category-row:hover .category-icon,
+.channel-item:hover .category-icon {
+  color: var(--ink);
+}
+
+.category-row-name {
   font-weight: 600;
 }
 
@@ -655,6 +715,66 @@ video {
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+/* ── Minimal Select Controls (Quality & Audio) ────────────────────── */
+
+.select-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.select-control select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  height: 32px;
+  padding: 0 28px 0 11px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: transparent;
+  background-image: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.select-control select::picker-icon {
+  display: none;
+}
+
+.select-control select:hover {
+  color: var(--ink);
+  border-color: var(--line-hover);
+  background: var(--surface);
+}
+
+.select-control select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  color: var(--ink);
+}
+
+.select-control select option {
+  background: #121212;
+  color: var(--ink);
+}
+
+.select-chevron {
+  position: absolute;
+  right: 9px;
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+.select-control:hover .select-chevron {
+  color: var(--ink-muted);
 }
 
 /* ── Minimal Switch (Proxy Toggle) ────────────────────────────────── */
@@ -1047,7 +1167,8 @@ video {
   }
 
   .btn-outline,
-  .switch-control {
+  .switch-control,
+  .select-control select {
     height: 36px;
   }
 }

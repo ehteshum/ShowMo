@@ -24,7 +24,7 @@
           <span class="live-dot" id="syncDot" title="Playlist sync status" aria-hidden="true"></span>
           <a href="/" class="brand-link" id="homeBrandLink" title="Return to ShowMo home">
             <span class="brand-wordmark">ShowMo</span>
-            <span class="brand-sub">by ishmam</span>
+            <span class="brand-sub">By Ishmam</span>
           </a>
         </div>
 
@@ -115,6 +115,20 @@
           </div>
 
           <div class="now-actions">
+            <div class="select-control hidden" id="qualityWrap" title="Video quality">
+              <select id="qualitySelect" aria-label="Video quality"></select>
+              <svg class="select-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </div>
+
+            <div class="select-control hidden" id="audioWrap" title="Audio track">
+              <select id="audioSelect" aria-label="Audio track"></select>
+              <svg class="select-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </div>
+
             <label class="switch-control" title="Route stream requests through server proxy for CORS and custom headers">
               <input type="checkbox" id="proxyToggle" />
               <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>

@@ -19,6 +19,10 @@
     activeFormat: document.getElementById('activeFormat'),
     activeDrm: document.getElementById('activeDrm'),
     proxyToggle: document.getElementById('proxyToggle'),
+    qualityWrap: document.getElementById('qualityWrap'),
+    qualitySelect: document.getElementById('qualitySelect'),
+    audioWrap: document.getElementById('audioWrap'),
+    audioSelect: document.getElementById('audioSelect'),
     retryBtn: document.getElementById('retryBtn'),
     openVlcBtn: document.getElementById('openVlcBtn'),
     overlayVlcBtn: document.getElementById('overlayVlcBtn'),
@@ -81,6 +85,7 @@
     reconnectTimer: null,
     hls: null,
     shaka: null,
+    shakaLockedHeight: null,
   };
 
   function resolveProxyForChannel(channel) {
@@ -535,6 +540,8 @@
 
   async function teardownPlayers() {
     clearReconnectTimer();
+    resetTrackSelectors();
+    state.shakaLockedHeight = null;
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
@@ -545,6 +552,264 @@
     }
     els.video.removeAttribute('src');
     els.video.load();
+  }
+
+  let languageDisplayNames = null;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+      languageDisplayNames = new Intl.DisplayNames(['en'], { type: 'language' });
+    }
+  } catch {
+    languageDisplayNames = null;
+  }
+
+  function formatLanguageLabel(code, label, role, index) {
+    const cleanLabel = (label || '').trim();
+    let base = cleanLabel;
+    if (!base && code && code !== 'und') {
+      try {
+        base = languageDisplayNames ? languageDisplayNames.of(code) : code.toUpperCase();
+      } catch {
+        base = code.toUpperCase();
+      }
+    }
+    if (!base) base = `Audio ${index + 1}`;
+    if (role && !base.toLowerCase().includes(role.toLowerCase())) {
+      return `${base} (${role})`;
+    }
+    return base;
+  }
+
+  function resetTrackSelectors() {
+    if (els.qualityWrap && els.qualitySelect) {
+      els.qualitySelect.innerHTML = '';
+      els.qualityWrap.classList.add('hidden');
+    }
+    if (els.audioWrap && els.audioSelect) {
+      els.audioSelect.innerHTML = '';
+      els.audioWrap.classList.add('hidden');
+    }
+  }
+
+  function syncShakaTracks() {
+    const player = state.shaka;
+    if (!player || !els.qualitySelect || !els.audioSelect) return;
+
+    const tracks = player.getVariantTracks();
+    const activeTrack = tracks.find((t) => t.active) || null;
+    const isAbr = Boolean(player.getConfiguration()?.abr?.enabled);
+
+    // 1. Video quality options (deduplicated by height, highest bandwidth per height)
+    const activeLang = activeTrack?.language || '';
+    const langFiltered = activeLang ? tracks.filter((t) => t.language === activeLang) : tracks;
+    const pool = langFiltered.length > 0 ? langFiltered : tracks;
+
+    const byHeight = new Map();
+    for (const t of pool) {
+      if (!t.height) continue;
+      const prev = byHeight.get(t.height);
+      if (!prev || (t.bandwidth || 0) > (prev.bandwidth || 0)) {
+        byHeight.set(t.height, t);
+      }
+    }
+
+    const heights = [...byHeight.keys()].sort((a, b) => b - a);
+    if (heights.length > 1) {
+      const autoLabel = activeTrack?.height ? `Auto (${activeTrack.height}p)` : 'Auto';
+      els.qualitySelect.innerHTML = '';
+
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = autoLabel;
+      els.qualitySelect.appendChild(autoOpt);
+
+      for (const h of heights) {
+        const opt = document.createElement('option');
+        opt.value = String(h);
+        opt.textContent = `${h}p`;
+        els.qualitySelect.appendChild(opt);
+      }
+
+      els.qualitySelect.value =
+        !isAbr && state.shakaLockedHeight && byHeight.has(state.shakaLockedHeight)
+          ? String(state.shakaLockedHeight)
+          : 'auto';
+      els.qualityWrap.classList.remove('hidden');
+    } else {
+      els.qualityWrap.classList.add('hidden');
+    }
+
+    // 2. Audio track options (deduplicated by language + role + label)
+    const audioMap = new Map();
+    for (const t of tracks) {
+      const lang = t.language || 'und';
+      const role = Array.isArray(t.audioRoles) && t.audioRoles.length ? t.audioRoles[0] : '';
+      const label = t.label || '';
+      const key = `${lang}::${role}::${label}`;
+      if (!audioMap.has(key)) {
+        audioMap.set(key, { key, lang, role, label, active: Boolean(t.active) });
+      } else if (t.active) {
+        audioMap.get(key).active = true;
+      }
+    }
+
+    const audioChoices = [...audioMap.values()];
+    if (audioChoices.length > 1) {
+      els.audioSelect.innerHTML = '';
+      let activeKey = audioChoices[0].key;
+      audioChoices.forEach((choice, idx) => {
+        const opt = document.createElement('option');
+        opt.value = choice.key;
+        opt.textContent = formatLanguageLabel(choice.lang, choice.label, choice.role, idx);
+        if (choice.active) activeKey = choice.key;
+        els.audioSelect.appendChild(opt);
+      });
+      els.audioSelect.value = activeKey;
+      els.audioWrap.classList.remove('hidden');
+    } else {
+      els.audioWrap.classList.add('hidden');
+    }
+  }
+
+  function syncHlsTracks() {
+    const hls = state.hls;
+    if (!hls || !els.qualitySelect || !els.audioSelect) return;
+
+    // 1. Video quality levels
+    const levels = hls.levels || [];
+    if (levels.length > 1) {
+      const indexed = levels
+        .map((lvl, idx) => ({ idx, height: lvl.height || 0, bitrate: lvl.bitrate || 0 }))
+        .sort((a, b) => (b.height - a.height) || (b.bitrate - a.bitrate));
+
+      const heightCounts = new Map();
+      for (const item of indexed) {
+        if (item.height) heightCounts.set(item.height, (heightCounts.get(item.height) || 0) + 1);
+      }
+
+      const activeLevel = hls.currentLevel >= 0 ? levels[hls.currentLevel] : null;
+      const autoLabel = activeLevel?.height ? `Auto (${activeLevel.height}p)` : 'Auto';
+
+      els.qualitySelect.innerHTML = '';
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = autoLabel;
+      els.qualitySelect.appendChild(autoOpt);
+
+      for (const item of indexed) {
+        const opt = document.createElement('option');
+        opt.value = String(item.idx);
+        if (item.height) {
+          const dup = (heightCounts.get(item.height) || 0) > 1;
+          const mbps = item.bitrate ? ` (${(item.bitrate / 1e6).toFixed(1)}M)` : '';
+          opt.textContent = dup ? `${item.height}p${mbps}` : `${item.height}p`;
+        } else if (item.bitrate) {
+          opt.textContent = `${Math.round(item.bitrate / 1000)} kbps`;
+        } else {
+          opt.textContent = `Level ${item.idx + 1}`;
+        }
+        els.qualitySelect.appendChild(opt);
+      }
+
+      els.qualitySelect.value = hls.autoLevelEnabled ? 'auto' : String(hls.nextLevel >= 0 ? hls.nextLevel : hls.currentLevel);
+      els.qualityWrap.classList.remove('hidden');
+    } else {
+      els.qualityWrap.classList.add('hidden');
+    }
+
+    // 2. Audio tracks
+    const audioTracks = hls.audioTracks || [];
+    if (audioTracks.length > 1) {
+      els.audioSelect.innerHTML = '';
+      audioTracks.forEach((track, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = formatLanguageLabel(track.lang, track.name, '', idx);
+        els.audioSelect.appendChild(opt);
+      });
+      if (hls.audioTrack >= 0) {
+        els.audioSelect.value = String(hls.audioTrack);
+      }
+      els.audioWrap.classList.remove('hidden');
+    } else {
+      els.audioWrap.classList.add('hidden');
+    }
+  }
+
+  function handleQualityChange() {
+    const val = els.qualitySelect.value;
+    if (state.shaka) {
+      if (val === 'auto') {
+        state.shakaLockedHeight = null;
+        state.shaka.configure({ abr: { enabled: true } });
+        showToast('Quality set to Auto');
+      } else {
+        const targetHeight = Number(val);
+        state.shakaLockedHeight = targetHeight;
+        state.shaka.configure({ abr: { enabled: false } });
+        const tracks = state.shaka.getVariantTracks();
+        const activeTrack = tracks.find((t) => t.active);
+        const sameLang = activeTrack?.language
+          ? tracks.filter((t) => t.height === targetHeight && t.language === activeTrack.language)
+          : [];
+        const candidates = sameLang.length ? sameLang : tracks.filter((t) => t.height === targetHeight);
+        candidates.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
+        if (candidates[0]) {
+          state.shaka.selectVariantTrack(candidates[0], true);
+          showToast(`Quality locked to ${targetHeight}p`);
+        }
+      }
+      syncShakaTracks();
+      return;
+    }
+
+    if (state.hls) {
+      if (val === 'auto') {
+        state.hls.currentLevel = -1;
+        showToast('Quality set to Auto');
+      } else {
+        const idx = Number(val);
+        state.hls.currentLevel = idx;
+        const lvl = state.hls.levels?.[idx];
+        showToast(lvl?.height ? `Quality locked to ${lvl.height}p` : 'Quality updated');
+      }
+      syncHlsTracks();
+    }
+  }
+
+  function handleAudioChange() {
+    const val = els.audioSelect.value;
+    if (state.shaka) {
+      const [lang, role] = val.split('::');
+      if (role) {
+        state.shaka.selectAudioLanguage(lang, role);
+      } else {
+        state.shaka.selectAudioLanguage(lang);
+      }
+      if (state.shakaLockedHeight) {
+        const tracks = state.shaka.getVariantTracks().filter(
+          (t) => t.language === lang && t.height === state.shakaLockedHeight
+        );
+        tracks.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
+        if (tracks[0]) {
+          state.shaka.selectVariantTrack(tracks[0], true);
+        }
+      }
+      const selectedText = els.audioSelect.selectedOptions[0]?.textContent || lang;
+      showToast(`Audio: ${selectedText}`);
+      syncShakaTracks();
+      return;
+    }
+
+    if (state.hls) {
+      const idx = Number(val);
+      if (!Number.isNaN(idx)) {
+        state.hls.audioTrack = idx;
+        const selectedText = els.audioSelect.selectedOptions[0]?.textContent || `Audio ${idx + 1}`;
+        showToast(`Audio: ${selectedText}`);
+        syncHlsTracks();
+      }
+    }
   }
 
   function createProxiedHlsLoader(headers) {
@@ -920,6 +1185,10 @@
     });
 
     await player.load(channel.url);
+    player.addEventListener('trackschanged', syncShakaTracks);
+    player.addEventListener('adaptation', syncShakaTracks);
+    player.addEventListener('variantchanged', syncShakaTracks);
+    syncShakaTracks();
   }
 
   function playWithHlsOrNative(channel) {
@@ -937,11 +1206,15 @@
 
         let settled = false;
         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          syncHlsTracks();
           if (!settled) {
             settled = true;
             resolve();
           }
         });
+        hls.on(window.Hls.Events.LEVEL_SWITCHED, syncHlsTracks);
+        hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsTracks);
+        hls.on(window.Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsTracks);
 
         hls.on(window.Hls.Events.ERROR, (_event, data) => {
           if (data.fatal) {
@@ -1086,18 +1359,24 @@
   function getCategoryIconSvg(catName) {
     const lower = (catName || '').toLowerCase();
     if (catName === ALL_CHANNELS_CATEGORY) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
     }
     if (lower.includes('cricket') || lower.includes('willow')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
     }
-    if (lower.includes('football') || lower.includes('soccer') || lower.includes('sport') || lower.includes('sony')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2.2-1.1 3.5h-3.8L9 9.2 12 7Z"/><path d="M12 3v4"/><path d="m20.5 9-5.5.2"/><path d="m3.5 9 5.5.2"/><path d="m6.5 19 3.6-6.3"/><path d="m17.5 19-3.6-6.3"/></svg>';
+    if (lower.includes('football') || lower.includes('soccer') || lower.includes('sport')) {
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2.2-1.1 3.5h-3.8L9 9.2 12 7Z"/><path d="M12 3v4"/><path d="m20.5 9-5.5.2"/><path d="m3.5 9 5.5.2"/><path d="m6.5 19 3.6-6.3"/><path d="m17.5 19-3.6-6.3"/></svg>';
     }
-    if (lower.includes('live') || lower.includes('hot') || lower.includes('event')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>';
+    if (lower.includes('sony')) {
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><polygon points="10 8.5 15 11 10 13.5" fill="currentColor" stroke="none"/></svg>';
     }
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><polygon points="10 8.5 15 11 10 13.5" fill="currentColor" stroke="none"/></svg>';
+    if (lower.includes('hot')) {
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q1 4 4 6.5t3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6Z"/></svg>';
+    }
+    if (lower.includes('live') || lower.includes('event')) {
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>';
   }
 
   function createCategoryIcon(catName) {
@@ -1113,6 +1392,11 @@
     btn.type = 'button';
     btn.className = cat.name === ALL_CHANNELS_CATEGORY ? 'category-row featured' : 'category-row';
 
+    const main = document.createElement('span');
+    main.className = 'category-row-main';
+
+    const icon = createCategoryIcon(cat.name);
+
     const name = document.createElement('span');
     name.className = 'category-row-name';
     name.textContent = cat.name;
@@ -1121,7 +1405,8 @@
     count.className = 'category-row-count';
     count.textContent = `${cat.count} ${cat.count === 1 ? 'channel' : 'channels'}`;
 
-    btn.append(name, count);
+    main.append(icon, name);
+    btn.append(main, count);
     btn.addEventListener('click', () => onSelect(cat.name));
     return btn;
   }
@@ -1249,6 +1534,8 @@
         btn.type = 'button';
         btn.className = 'channel-item';
 
+        const icon = createCategoryIcon(cat.name);
+
         const meta = document.createElement('span');
         meta.className = 'channel-meta';
 
@@ -1261,7 +1548,7 @@
         count.textContent = String(cat.count);
 
         meta.appendChild(name);
-        btn.append(meta, count);
+        btn.append(icon, meta, count);
         btn.addEventListener('click', () => {
           state.selectedCategory = cat.name;
           renderSidebar();
@@ -1427,6 +1714,14 @@
         playChannel(state.activeChannel, { syncHistory: false });
       }
     });
+
+    if (els.qualitySelect) {
+      els.qualitySelect.addEventListener('change', handleQualityChange);
+    }
+
+    if (els.audioSelect) {
+      els.audioSelect.addEventListener('change', handleAudioChange);
+    }
 
     els.retryBtn.addEventListener('click', () => {
       if (state.activeChannel) playChannel(state.activeChannel, { syncHistory: false });
