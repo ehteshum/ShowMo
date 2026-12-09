@@ -4,11 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShowMo</title>
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#0D1617" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700;800&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.min.js"></script>
@@ -16,40 +19,72 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="brand">
-        <span class="live-dot" id="syncDot" aria-hidden="true"></span>
-        <a href="/" class="brand-link" id="homeBrandLink" title="Go to ShowMo home">
-          <h1>ShowMo</h1>
-          <span class="brand-sub">by ishmam</span>
-        </a>
-        <span class="meta-pill" id="channelCount">Loading…</span>
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="live-dot" id="syncDot" title="Playlist sync status" aria-hidden="true"></span>
+          <a href="/" class="brand-link" id="homeBrandLink" title="Return to ShowMo categories">
+            <span class="brand-wordmark">ShowMo</span>
+            <span class="brand-sub">by ishmam</span>
+          </a>
+        </div>
+
+        <div class="topbar-right">
+          <span class="catalog-stat" id="channelCount" aria-live="polite">Loading channels…</span>
+          <button type="button" id="topBackBtn" class="btn-ghost btn-back hidden">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 12H5" />
+              <path d="m12 19-7-7 7-7" />
+            </svg>
+            <span>Back</span>
+          </button>
+        </div>
       </div>
-      <button type="button" id="topBackBtn" class="btn-subtle btn-back hidden">← Back</button>
     </header>
 
     <section class="browse-view" id="browseView">
       <div class="browse-header">
-        <div class="browse-title-group">
-          <button type="button" id="browseBackBtn" class="btn-subtle hidden">← Categories</button>
-          <h2 id="browseTitle">Categories</h2>
+        <div class="browse-title-block">
+          <div class="browse-title-row">
+            <button type="button" id="browseBackBtn" class="btn-ghost btn-back hidden">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 12H5" />
+                <path d="m12 19-7-7 7-7" />
+              </svg>
+              <span>Categories</span>
+            </button>
+            <h1 class="browse-heading" id="browseTitle">Live channels</h1>
+          </div>
+          <p class="browse-lead" id="browseLead">Pick a category or search across every live feed.</p>
         </div>
-        <input
-          type="search"
-          id="browseSearch"
-          placeholder="Search categories or channels… (/)"
-          autocomplete="off"
-          aria-label="Search categories or channels"
-        />
+
+        <div class="search-field browse-search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.35-4.35" />
+          </svg>
+          <input
+            type="search"
+            id="browseSearch"
+            placeholder="Search categories or channels"
+            autocomplete="off"
+            aria-label="Search categories or channels"
+          />
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
+        </div>
       </div>
 
       <div class="category-grid" id="categoryGrid">
-        <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
+        <div class="skeleton-card skeleton-featured" aria-hidden="true">
+          <span class="skeleton-line wide"></span>
+          <span class="skeleton-line short"></span>
+        </div>
         <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
         <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
         <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
         <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
         <div class="skeleton-card" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
       </div>
+
       <ul class="browse-channel-list hidden" id="browseChannelList" role="listbox" aria-label="Channels"></ul>
     </section>
 
@@ -59,12 +94,12 @@
           <video id="video" controls playsinline autoplay></video>
           <div class="player-overlay hidden" id="playerOverlay">
             <p id="overlayMessage"></p>
-            <button type="button" id="overlayVlcBtn" class="btn-vlc hidden" title="Open stream directly in VLC (uses zero server bandwidth)">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2L7 19h10L12 2z"/>
-                <path d="M5 22h14"/>
-                <path d="M9.5 11h5"/>
-                <path d="M8.2 15.5h7.6"/>
+            <button type="button" id="overlayVlcBtn" class="btn-vlc hidden" title="Open stream directly in VLC">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2L7 19h10L12 2z" />
+                <path d="M5 22h14" />
+                <path d="M9.5 11h5" />
+                <path d="M8.2 15.5h7.6" />
               </svg>
               <span>Open in VLC</span>
             </button>
@@ -74,54 +109,71 @@
         <div class="now-playing">
           <div class="now-playing-info">
             <img id="activeLogo" class="channel-logo hidden" alt="" />
-            <div>
+            <div class="now-playing-copy">
               <div class="now-title-row">
                 <h2 id="activeTitle">No channel selected</h2>
-                <span class="badge badge-live hidden" id="activeLivePill"><span class="live-pulse"></span>LIVE</span>
-                <span class="badge hidden" id="activeFormat"></span>
-                <span class="badge badge-drm hidden" id="activeDrm">ClearKey</span>
               </div>
-              <p class="now-sub" id="activeGroup"></p>
+              <div class="now-meta-row">
+                <span class="tally-live hidden" id="activeLivePill"><span class="live-pulse"></span>Live</span>
+                <span class="now-sub" id="activeGroup"></span>
+                <span class="tech-tag hidden" id="activeFormat"></span>
+                <span class="tech-tag tech-tag-drm hidden" id="activeDrm">ClearKey</span>
+              </div>
             </div>
           </div>
 
           <div class="now-actions">
-            <label class="toggle" title="Route stream requests through server proxy for CORS and custom headers">
+            <label class="switch-control" title="Route stream requests through server proxy for CORS and custom headers">
               <input type="checkbox" id="proxyToggle" />
-              <span>Proxy</span>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">Proxy</span>
             </label>
-            <button type="button" id="retryBtn" class="btn-subtle hidden">Retry</button>
-            <button type="button" id="openVlcBtn" class="btn-subtle btn-vlc hidden" title="Open stream directly in VLC (0 server bandwidth)">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2L7 19h10L12 2z"/>
-                <path d="M5 22h14"/>
-                <path d="M9.5 11h5"/>
-                <path d="M8.2 15.5h7.6"/>
+
+            <button type="button" id="retryBtn" class="btn-ghost hidden">Try again</button>
+
+            <button type="button" id="openVlcBtn" class="btn-vlc hidden" title="Open stream directly in VLC">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2L7 19h10L12 2z" />
+                <path d="M5 22h14" />
+                <path d="M9.5 11h5" />
+                <path d="M8.2 15.5h7.6" />
               </svg>
               <span>Open in VLC</span>
             </button>
-            <button type="button" id="shareBtn" class="btn-subtle btn-share" title="Copy direct link to this channel">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+
+            <button type="button" id="shareBtn" class="btn-ghost btn-share" title="Copy direct link to this channel">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
               </svg>
-              <span id="shareBtnLabel">Share</span>
+              <span id="shareBtnLabel">Copy link</span>
             </button>
-            <button type="button" id="backToCategoriesBtn" class="btn-subtle">Categories</button>
+
+            <button type="button" id="backToCategoriesBtn" class="btn-ghost">Categories</button>
           </div>
         </div>
       </section>
 
-      <aside class="sidebar">
-        <div class="sidebar-filters">
-          <button type="button" id="sidebarBackBtn" class="btn-subtle hidden">← Categories</button>
-          <input
-            type="search"
-            id="searchInput"
-            placeholder="Search channels… (/)"
-            autocomplete="off"
-            aria-label="Search channels"
-          />
+      <aside class="sidebar" aria-label="Channel guide">
+        <div class="sidebar-header">
+          <div class="sidebar-top-row">
+            <span class="sidebar-heading" id="sidebarHeading">Channel guide</span>
+            <button type="button" id="sidebarBackBtn" class="btn-inline hidden">All categories</button>
+          </div>
+          <div class="search-field sidebar-search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.35-4.35" />
+            </svg>
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="Filter channels"
+              autocomplete="off"
+              aria-label="Filter channels"
+            />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
         </div>
 
         <ul class="channel-list" id="channelList" role="listbox" aria-label="Channels"></ul>

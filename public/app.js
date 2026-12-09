@@ -30,10 +30,12 @@
     browseView: document.getElementById('browseView'),
     browseBackBtn: document.getElementById('browseBackBtn'),
     browseTitle: document.getElementById('browseTitle'),
+    browseLead: document.getElementById('browseLead'),
     browseSearch: document.getElementById('browseSearch'),
     categoryGrid: document.getElementById('categoryGrid'),
     browseChannelList: document.getElementById('browseChannelList'),
     playerView: document.getElementById('playerView'),
+    sidebarHeading: document.getElementById('sidebarHeading'),
     sidebarBackBtn: document.getElementById('sidebarBackBtn'),
     channelList: document.getElementById('channelList'),
     channelCount: document.getElementById('channelCount'),
@@ -479,7 +481,7 @@
       if (!isAdvancing || isBuffering) {
         state.stalledSeconds += 1;
         if (state.stalledSeconds >= STALL_THRESHOLD_SEC) {
-          recoverActiveChannel('Stream lagged — refreshing live…');
+          recoverActiveChannel('Stream stalled. Refreshing live feed…');
         }
       } else {
         state.stalledSeconds = 0;
@@ -490,12 +492,12 @@
     }, 1000);
   }
 
-  function scheduleReconnect(reason = 'Connection interrupted — reconnecting…') {
+  function scheduleReconnect(reason = 'Connection interrupted. Reconnecting…') {
     if (!state.activeChannel || state.reconnectTimer) return;
     setOverlay(reason, true);
     state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null;
-      recoverActiveChannel('Reconnecting to live…');
+      recoverActiveChannel('Reconnecting to live feed…');
     }, RECONNECT_DELAY_MS);
   }
 
@@ -514,13 +516,13 @@
     }, duration);
   }
 
-  async function recoverActiveChannel(reason = 'Reconnecting to live…') {
+  async function recoverActiveChannel(reason = 'Reconnecting to live feed…') {
     if (!state.activeChannel || state.isRecovering) return;
     if (!navigator.onLine) {
-      setOverlay('Waiting for internet connection…', true);
+      setOverlay('Offline. Waiting for internet connection…', true);
       return;
     }
-    showToast(reason === 'Reconnecting to live…' ? 'Refreshing live stream…' : reason);
+    showToast(reason === 'Reconnecting to live feed…' ? 'Refreshing live stream…' : reason);
     state.isRecovering = true;
     state.stalledSeconds = 0;
     clearReconnectTimer();
@@ -636,7 +638,7 @@
       state.shareFeedbackTimer = null;
     }
     els.shareBtn.classList.remove('copied');
-    els.shareBtnLabel.textContent = 'Share';
+    els.shareBtnLabel.textContent = 'Copy link';
   }
 
   async function copyTextToClipboard(text) {
@@ -714,7 +716,7 @@
     stopPlaybackWatchdog();
     state.isRecovering = false;
     await teardownPlayers();
-    setOverlay('Opened for VLC — browser stream stopped to save server bandwidth', true);
+    setOverlay('Handed off to VLC. Browser playback paused.', true);
 
     const hasRequiredHeaders = Boolean(
       getChannelHeader(channel.headers, 'user-agent') || getChannelHeader(channel.headers, 'referer')
@@ -754,10 +756,10 @@
     resetShareButtonLabel();
     if (copied) {
       els.shareBtn.classList.add('copied');
-      els.shareBtnLabel.textContent = 'Copied!';
+      els.shareBtnLabel.textContent = 'Copied';
       showToast('Channel link copied', { accent: true });
     } else {
-      els.shareBtnLabel.textContent = 'Unavailable';
+      els.shareBtnLabel.textContent = 'Copy failed';
       showToast('Could not copy link');
     }
     state.shareFeedbackTimer = setTimeout(() => {
@@ -902,7 +904,6 @@
         rebufferingGoal: 2,
         bufferingGoal: 12,
         bufferBehind: 30,
-        jumpLargeGaps: true,
         ignoreTextStreamFailures: true,
       },
       ...(channel.clearKeys ? { drm: { clearKeys: channel.clearKeys } } : {}),
@@ -950,7 +951,7 @@
             } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
               hls.recoverMediaError();
             } else if (state.hasPlayed) {
-              scheduleReconnect('Stream interrupted — reconnecting…');
+              scheduleReconnect('Stream interrupted. Reconnecting…');
             } else {
               handleInitialStreamFailure(channel, `Stream error (${data.details || 'fatal'})`);
             }
@@ -970,7 +971,7 @@
 
   function updateNowPlayingUI(channel) {
     els.activeTitle.textContent = channel.name;
-    els.activeGroup.textContent = `${channel.group} • Channel #${channel.chno}`;
+    els.activeGroup.textContent = `${channel.group}, Ch. ${channel.chno}`;
     els.activeLivePill.classList.remove('hidden');
     els.activeFormat.textContent = channel.format;
     els.activeFormat.classList.remove('hidden');
@@ -1064,13 +1065,13 @@
     groupLabel.textContent = ch.group;
 
     const formatPill = document.createElement('span');
-    formatPill.className = 'micro-pill';
+    formatPill.className = 'micro-tag';
     formatPill.textContent = ch.format;
 
     subRow.append(groupLabel, formatPill);
     if (ch.clearKeys) {
       const drmPill = document.createElement('span');
-      drmPill.className = 'micro-pill micro-pill-drm';
+      drmPill.className = 'micro-tag micro-tag-drm';
       drmPill.textContent = 'ClearKey';
       subRow.appendChild(drmPill);
     }
@@ -1099,9 +1100,9 @@
     return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><polygon points="10 8.5 15 11 10 13.5" fill="currentColor" stroke="none"/></svg>';
   }
 
-  function createCategoryIcon(catName, small = false) {
+  function createCategoryIcon(catName) {
     const span = document.createElement('span');
-    span.className = small ? 'category-icon category-icon-sm' : 'category-icon';
+    span.className = 'category-icon';
     span.setAttribute('aria-hidden', 'true');
     span.innerHTML = getCategoryIconSvg(catName);
     return span;
@@ -1110,15 +1111,12 @@
   function createCategoryCard(cat, onSelect) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'category-card';
+    btn.className = cat.name === ALL_CHANNELS_CATEGORY ? 'category-card featured' : 'category-card';
 
     const main = document.createElement('span');
     main.className = 'category-card-main';
 
     const icon = createCategoryIcon(cat.name);
-
-    const info = document.createElement('span');
-    info.className = 'category-card-info';
 
     const name = document.createElement('span');
     name.className = 'category-card-name';
@@ -1128,20 +1126,17 @@
     count.className = 'category-card-count';
     count.textContent = `${cat.count} ${cat.count === 1 ? 'channel' : 'channels'}`;
 
-    const chevron = document.createElement('span');
-    chevron.className = 'category-chevron';
-    chevron.textContent = '›';
-
-    info.append(name, count);
-    main.append(icon, info);
-    btn.append(main, chevron);
+    main.append(icon, name);
+    btn.append(main, count);
     btn.addEventListener('click', () => onSelect(cat.name));
     return btn;
   }
 
   function renderBrowseView() {
-    const query = els.browseSearch.value.trim().toLowerCase();
+    const rawQuery = els.browseSearch.value.trim();
+    const query = rawQuery.toLowerCase();
     const categories = getCategories();
+    const groupCount = Math.max(0, categories.length - 1);
 
     if (state.selectedCategory && !categories.some((c) => c.name === state.selectedCategory)) {
       state.selectedCategory = null;
@@ -1153,18 +1148,24 @@
       ? state.selectedCategory
       : query
         ? 'Search results'
-        : 'Categories';
+        : 'Live channels';
 
     els.categoryGrid.classList.toggle('hidden', showingChannels);
     els.browseChannelList.classList.toggle('hidden', !showingChannels);
 
     if (!showingChannels) {
+      if (els.browseLead) {
+        els.browseLead.textContent = state.channels.length
+          ? `Browse ${groupCount} ${groupCount === 1 ? 'category' : 'categories'} or search all ${state.channels.length} live feeds.`
+          : 'Loading live channel directory…';
+      }
+
       els.categoryGrid.innerHTML = '';
       if (categories.length === 0) {
         const frag = document.createDocumentFragment();
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 6; i++) {
           const card = document.createElement('div');
-          card.className = 'skeleton-card';
+          card.className = i === 0 ? 'skeleton-card skeleton-featured' : 'skeleton-card';
           card.setAttribute('aria-hidden', 'true');
           card.innerHTML = '<span class="skeleton-line wide"></span><span class="skeleton-line short"></span>';
           frag.appendChild(card);
@@ -1187,11 +1188,35 @@
 
     const filtered = getFilteredChannels(query);
 
+    if (els.browseLead) {
+      if (query) {
+        els.browseLead.textContent = `${filtered.length} matching ${filtered.length === 1 ? 'channel' : 'channels'} for "${rawQuery}"`;
+      } else {
+        els.browseLead.textContent = `${filtered.length} ${filtered.length === 1 ? 'channel' : 'channels'} ready to watch`;
+      }
+    }
+
     els.browseChannelList.innerHTML = '';
     if (filtered.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'channel-empty';
-      empty.textContent = 'No matching channels';
+      const msg = document.createElement('p');
+      msg.textContent = query
+        ? `No channels match "${rawQuery}".`
+        : 'No channels are available in this category right now.';
+      empty.appendChild(msg);
+      if (query) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'btn-ghost';
+        clearBtn.textContent = 'Clear search';
+        clearBtn.addEventListener('click', () => {
+          els.browseSearch.value = '';
+          renderBrowseView();
+          els.browseSearch.focus();
+        });
+        empty.appendChild(clearBtn);
+      }
       els.browseChannelList.appendChild(empty);
       return;
     }
@@ -1204,7 +1229,8 @@
   }
 
   function renderSidebar() {
-    const query = els.searchInput.value.trim().toLowerCase();
+    const rawQuery = els.searchInput.value.trim();
+    const query = rawQuery.toLowerCase();
     const categories = getCategories();
 
     if (state.selectedCategory && !categories.some((c) => c.name === state.selectedCategory)) {
@@ -1213,6 +1239,11 @@
 
     const showingCategories = !state.selectedCategory && !query;
     els.sidebarBackBtn.classList.toggle('hidden', showingCategories);
+    if (els.sidebarHeading) {
+      els.sidebarHeading.textContent = query
+        ? 'Search results'
+        : state.selectedCategory || 'Categories';
+    }
     els.channelList.innerHTML = '';
 
     if (showingCategories) {
@@ -1223,7 +1254,7 @@
         btn.type = 'button';
         btn.className = 'channel-item';
 
-        const icon = createCategoryIcon(cat.name, true);
+        const icon = createCategoryIcon(cat.name);
 
         const meta = document.createElement('span');
         meta.className = 'channel-meta';
@@ -1232,21 +1263,12 @@
         name.className = 'channel-name';
         name.textContent = cat.name;
 
-        const subRow = document.createElement('span');
-        subRow.className = 'channel-sub-row';
+        const count = document.createElement('span');
+        count.className = 'sidebar-cat-count';
+        count.textContent = String(cat.count);
 
-        const sub = document.createElement('span');
-        sub.className = 'channel-group-label';
-        sub.textContent = `${cat.count} ${cat.count === 1 ? 'channel' : 'channels'}`;
-
-        subRow.appendChild(sub);
-
-        const chevron = document.createElement('span');
-        chevron.className = 'category-chevron';
-        chevron.textContent = '›';
-
-        meta.append(name, subRow);
-        btn.append(icon, meta, chevron);
+        meta.appendChild(name);
+        btn.append(icon, meta, count);
         btn.addEventListener('click', () => {
           state.selectedCategory = cat.name;
           renderSidebar();
@@ -1263,7 +1285,21 @@
     if (filtered.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'channel-empty';
-      empty.textContent = 'No matching channels';
+      const msg = document.createElement('p');
+      msg.textContent = query ? `No channels match "${rawQuery}".` : 'No channels available.';
+      empty.appendChild(msg);
+      if (query) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'btn-ghost';
+        clearBtn.textContent = 'Clear filter';
+        clearBtn.addEventListener('click', () => {
+          els.searchInput.value = '';
+          renderSidebar();
+          els.searchInput.focus();
+        });
+        empty.appendChild(clearBtn);
+      }
       els.channelList.appendChild(empty);
       return;
     }
@@ -1276,11 +1312,9 @@
   }
 
   function render() {
-    const categories = getCategories();
-    const groupCount = Math.max(0, categories.length - 1);
     els.channelCount.textContent = state.channels.length
-      ? `${groupCount} categories • ${state.channels.length} channels`
-      : 'Loading…';
+      ? `${state.channels.length} ${state.channels.length === 1 ? 'channel' : 'channels'}`
+      : 'Loading channels…';
 
     const canGoBack = Boolean(state.activeChannel || state.selectedCategory);
     els.topBackBtn.classList.toggle('hidden', !canGoBack);
@@ -1482,7 +1516,7 @@
 
     window.addEventListener('online', () => {
       if (state.activeChannel) {
-        recoverActiveChannel('Back online — syncing to live');
+        recoverActiveChannel('Back online. Reconnecting to live feed…');
       }
     });
 
