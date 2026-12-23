@@ -1271,7 +1271,7 @@
           lowLatencyMode: true,
           liveSyncDurationCount: 3,
           liveMaxLatencyDurationCount: 6,
-          maxLiveSyncPlaybackRate: 1.5,
+          maxLiveSyncPlaybackRate: 1, // never speed up to catch the live edge
           loader: state.useProxy ? createProxiedHlsLoader(channel.headers) : window.Hls.DefaultConfig.loader,
         });
         state.hls = hls;
