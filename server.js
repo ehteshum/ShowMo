@@ -174,7 +174,13 @@ async function requestWithRedirects(targetUrl, headers = {}, redirectsLeft = 6, 
             reject(new Error('Too many redirects'));
             return;
           }
-          const nextUrl = new URL(upstreamRes.headers.location, parsed).toString();
+          let nextUrl;
+          try {
+            nextUrl = new URL(upstreamRes.headers.location, parsed).toString();
+          } catch {
+            reject(new Error('Invalid redirect from upstream'));
+            return;
+          }
           requestWithRedirects(nextUrl, headers, redirectsLeft - 1, trackHost).then(resolve, reject);
           return;
         }
@@ -601,7 +607,7 @@ function handleStaticFile(reqUrl, res) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   if (req.method === 'OPTIONS') {
     setCorsHeaders(res);
     res.writeHead(204);
@@ -638,6 +644,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   handleStaticFile(reqUrl, res);
+}
+
+// Malformed URLs (e.g. "/%", "//" or a null byte) are the client's mistake, not a server fault.
+function isBadRequestError(err) {
+  return err instanceof URIError || err?.code === 'ERR_INVALID_URL' || err?.code === 'ERR_INVALID_ARG_VALUE';
+}
+
+const server = http.createServer((req, res) => {
+  // One failed request must never take the whole process down.
+  handleRequest(req, res).catch((err) => {
+    const badRequest = isBadRequestError(err);
+    if (!badRequest) console.error('Request failed:', err);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJson(res, badRequest ? 400 : 500, { error: badRequest ? 'Bad request' : 'Internal server error' });
+  });
 });
 
 server.listen(PORT, HOST, () => {

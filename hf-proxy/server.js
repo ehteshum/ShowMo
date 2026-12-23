@@ -311,7 +311,7 @@ async function handleProxy(req, reqUrl, res, allowedOrigin) {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const allowedOrigin = resolveAllowedOrigin(req);
 
   if (req.method === 'OPTIONS') {
@@ -344,6 +344,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   sendJson(res, 404, { error: 'Not found' }, allowedOrigin);
+}
+
+// Malformed URLs (e.g. "/%", "//" or a null byte) are the client's mistake, not a server fault.
+function isBadRequestError(err) {
+  return err instanceof URIError || err?.code === 'ERR_INVALID_URL' || err?.code === 'ERR_INVALID_ARG_VALUE';
+}
+
+const server = http.createServer((req, res) => {
+  // One failed request must never take the whole process down.
+  handleRequest(req, res).catch((err) => {
+    const badRequest = isBadRequestError(err);
+    if (!badRequest) console.error('Request failed:', err);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJson(res, badRequest ? 400 : 500, { error: badRequest ? 'Bad request' : 'Internal server error' }, '*');
+  });
 });
 
 server.listen(PORT, HOST, () => {
