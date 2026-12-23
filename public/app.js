@@ -5,7 +5,6 @@
   const AUTO_REFRESH_MS = 30000;
   const STALL_THRESHOLD_SEC = 8;
   const RECONNECT_DELAY_MS = 2500;
-  const ALL_CHANNELS_CATEGORY = 'All Channels';
   const HIDDEN_CATEGORIES = new Set(["hop's premium playlist"]);
 
   const els = {
@@ -32,12 +31,14 @@
     homeBrandLink: document.getElementById('homeBrandLink'),
     topBackBtn: document.getElementById('topBackBtn'),
     browseView: document.getElementById('browseView'),
-    browseBackBtn: document.getElementById('browseBackBtn'),
-    browseTitle: document.getElementById('browseTitle'),
     browseLead: document.getElementById('browseLead'),
     browseSearch: document.getElementById('browseSearch'),
-    categoryGrid: document.getElementById('categoryGrid'),
-    browseChannelList: document.getElementById('browseChannelList'),
+    categoryChips: document.getElementById('categoryChips'),
+    featuredSlot: document.getElementById('featuredSlot'),
+    matchGrid: document.getElementById('matchGrid'),
+    tuneFx: document.getElementById('tuneFx'),
+    sourceSwitch: document.getElementById('sourceSwitch'),
+    sourceButtons: document.getElementById('sourceButtons'),
     playerView: document.getElementById('playerView'),
     sidebarHeading: document.getElementById('sidebarHeading'),
     sidebarBackBtn: document.getElementById('sidebarBackBtn'),
@@ -60,6 +61,10 @@
 
   const state = {
     channels: [],
+    matches: [],
+    browseScrollY: 0,
+    loadId: 0,
+    teardownQueue: Promise.resolve(),
     rawPlaylist: '',
     workerProxyUrl: (localStorage.getItem('showmo_worker_proxy_url') || '').replace(/\/+$/, ''),
     fallbackProxyUrls: parseProxyUrlList(localStorage.getItem('showmo_fallback_proxy_url') || ''),
@@ -419,6 +424,63 @@
     return channels;
   }
 
+  // "Al-Ahli vs Al-Nassr - FOX SPORTS" -> two teams plus a source label.
+  function parseMatchName(name) {
+    const versus = name.match(/^(.+?)\s+(?:vs?\.?)\s+(.+)$/i);
+    if (versus) {
+      const [away, ...rest] = versus[2].split(/\s+[-–|]\s+/);
+      return { teams: [versus[1].trim(), away.trim()], title: '', source: rest.join(' - ').trim() };
+    }
+    // Other events are only grouped when the suffix is clearly a mirror number (S1, S2…).
+    const mirror = name.match(/^(.+?)\s+[-–|]\s+(.*\bS\d+)$/i);
+    if (mirror) return { teams: null, title: mirror[1].trim(), source: mirror[2].trim() };
+    return { teams: null, title: name.trim(), source: '' };
+  }
+
+  function normalizeTeam(name) {
+    const slug = slugifyChannelName(name);
+    return slug.replace(/-(?:fc|sc|fk|cf|afc)$/, '') || slug;
+  }
+
+  function buildMatches(channels) {
+    const byKey = new Map();
+    for (const channel of channels) {
+      const { teams, title, source } = parseMatchName(channel.name);
+      const isMirror = Boolean(teams || source);
+      const key = teams
+        ? `match:${teams.map(normalizeTeam).join(':')}`
+        : isMirror
+          ? `event:${title.toLowerCase()}`
+          : `channel:${channel.shareKey}`;
+      let match = byKey.get(key);
+      if (!match) {
+        match = { teams, title: teams ? `${teams[0]} vs ${teams[1]}` : title, logo: '', sources: [] };
+        byKey.set(key, match);
+      }
+      if (!match.logo) match.logo = channel.logo;
+      match.sources.push({ channel, label: source });
+    }
+    const matches = [...byKey.values()];
+    for (const match of matches) {
+      match.sources.forEach((source, idx) => {
+        if (!source.label && match.sources.length > 1) source.label = `Source ${idx + 1}`;
+      });
+    }
+    return matches;
+  }
+
+  function findMatchForChannel(channel) {
+    if (!channel) return null;
+    return state.matches.find((m) => m.sources.some((s) => s.channel.url === channel.url)) || null;
+  }
+
+  function getPrimaryChannel(match) {
+    const playable = isIosDevice()
+      ? match.sources.find((s) => s.channel.format !== 'DASH' && !s.channel.clearKeys)
+      : null;
+    return (playable || match.sources[0]).channel;
+  }
+
   function createEmptyMeta() {
     return {
       chno: '',
@@ -538,18 +600,22 @@
     }
   }
 
-  async function teardownPlayers() {
+  // Teardowns run one after another so a new player never attaches mid-destroy.
+  function teardownPlayers() {
+    state.teardownQueue = state.teardownQueue.then(destroyPlayers).catch(() => {});
+    return state.teardownQueue;
+  }
+
+  async function destroyPlayers() {
+    if (!state.hls && !state.shaka && !els.video.getAttribute('src')) return;
     clearReconnectTimer();
     resetTrackSelectors();
     state.shakaLockedHeight = null;
-    if (state.hls) {
-      state.hls.destroy();
-      state.hls = null;
-    }
-    if (state.shaka) {
-      await state.shaka.destroy();
-      state.shaka = null;
-    }
+    const { hls, shaka } = state;
+    state.hls = null;
+    state.shaka = null;
+    if (hls) hls.destroy();
+    if (shaka) await shaka.destroy();
     els.video.removeAttribute('src');
     els.video.load();
   }
@@ -1036,16 +1102,17 @@
     if (!channel) return;
     const wasPlaying = Boolean(state.activeChannel);
     const isSameChannel = state.activeChannel?.url === channel.url;
+    const loadId = ++state.loadId;
+    if (!wasPlaying) state.browseScrollY = window.scrollY;
     state.activeChannel = channel;
     state.fallbackStage = fallbackStage;
     state.useProxy = resolveProxyForChannel(channel);
     els.proxyToggle.checked = state.useProxy;
     if (!isSameChannel) {
       state.hasPlayed = false;
+      state.isRecovering = false;
+      clearReconnectTimer();
       resetShareButtonLabel();
-    }
-    if (state.selectedCategory !== ALL_CHANNELS_CATEGORY) {
-      state.selectedCategory = channel.group;
     }
     if (syncHistory && fallbackStage === 'initial') {
       if (!wasPlaying) {
@@ -1058,12 +1125,13 @@
     els.playerView.classList.remove('hidden');
     updateNowPlayingUI(channel);
     render();
+    if (!wasPlaying) window.scrollTo(0, 0);
+    if (!isSameChannel) playTuneEffect();
 
     setOverlay(overlayText || `Loading ${channel.name}…`);
     stopPlaybackWatchdog();
-    if (state.hls || state.shaka || els.video.getAttribute('src')) {
-      await teardownPlayers();
-    }
+    await teardownPlayers();
+    if (loadId !== state.loadId) return;
 
     try {
       if (channel.format === 'DASH' || channel.clearKeys) {
@@ -1071,12 +1139,14 @@
       } else {
         await playWithHlsOrNative(channel);
       }
+      if (loadId !== state.loadId) return;
       setOverlay('');
       startPlaybackWatchdog();
       els.video.play().catch(() => {
         // Autoplay with sound may be blocked by browser policy; controls are visible
       });
     } catch (err) {
+      if (loadId !== state.loadId) return;
       if (state.hasPlayed && navigator.onLine) {
         scheduleReconnect(`Playback interrupted (${err.message || 'retrying'})…`);
       } else {
@@ -1085,7 +1155,16 @@
     }
   }
 
+  function playTuneEffect() {
+    els.tuneFx.classList.remove('run');
+    void els.tuneFx.offsetWidth; // restart the animation
+    els.tuneFx.classList.add('run');
+  }
+
   async function returnToCategoriesView({ keepCategory = false, syncHistory = true } = {}) {
+    const wasPlaying = Boolean(state.activeChannel);
+    state.loadId += 1;
+    clearReconnectTimer();
     state.activeChannel = null;
     if (!keepCategory) {
       state.selectedCategory = null;
@@ -1106,23 +1185,16 @@
       }
     }
     render();
+    if (wasPlaying) window.scrollTo(0, state.browseScrollY);
     await teardownPlayers();
   }
 
   function handleBackNavigation() {
-    if (history.state?.view === 'player' || history.state?.view === 'category') {
+    if (history.state?.view === 'player') {
       history.back();
       return;
     }
-    if (state.activeChannel) {
-      returnToCategoriesView({ keepCategory: true });
-      return;
-    }
-    if (state.selectedCategory) {
-      state.selectedCategory = null;
-      els.browseSearch.value = '';
-      render();
-    }
+    if (state.activeChannel) returnToCategoriesView({ keepCategory: true });
   }
 
   function isIosDevice() {
@@ -1145,8 +1217,8 @@
     }
 
     const player = new window.shaka.Player();
-    await player.attach(els.video);
     state.shaka = player;
+    await player.attach(els.video);
 
     player.addEventListener('error', (event) => {
       const detail = event.detail;
@@ -1243,8 +1315,8 @@
   }
 
   function updateNowPlayingUI(channel) {
-    els.activeTitle.textContent = channel.name;
-    els.activeGroup.textContent = `${channel.group}, Ch. ${channel.chno}`;
+    els.activeTitle.textContent = findMatchForChannel(channel)?.title || channel.name;
+    els.activeGroup.textContent = channel.group;
     els.activeLivePill.classList.remove('hidden');
     els.activeFormat.textContent = channel.format;
     els.activeFormat.classList.remove('hidden');
@@ -1262,344 +1334,244 @@
     }
   }
 
-  function getCategories() {
-    if (state.channels.length === 0) return [];
-    const counts = new Map();
-    for (const ch of state.channels) {
-      counts.set(ch.group, (counts.get(ch.group) || 0) + 1);
-    }
-    return [
-      { name: ALL_CHANNELS_CATEGORY, count: state.channels.length },
-      ...[...counts.entries()].map(([name, count]) => ({ name, count })),
-    ];
+  function pluralize(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
   }
 
-  function getFilteredChannels(query) {
-    const filterByGroup = state.selectedCategory && state.selectedCategory !== ALL_CHANNELS_CATEGORY;
-    return state.channels.filter((ch) => {
-      if (filterByGroup && ch.group !== state.selectedCategory) return false;
-      if (query && !ch.name.toLowerCase().includes(query) && !ch.group.toLowerCase().includes(query)) {
-        return false;
-      }
-      return true;
+  function matchInCategory(match, category) {
+    return !category || match.sources.some((s) => s.channel.group === category);
+  }
+
+  function getCategories() {
+    const names = new Set(state.channels.map((ch) => ch.group));
+    return [...names].map((name) => ({
+      name,
+      count: state.matches.filter((m) => matchInCategory(m, name)).length,
+    }));
+  }
+
+  function getFilteredMatches(query) {
+    return state.matches.filter((match) => {
+      if (!matchInCategory(match, state.selectedCategory)) return false;
+      if (!query || match.title.toLowerCase().includes(query)) return true;
+      return match.sources.some(
+        ({ channel }) => channel.name.toLowerCase().includes(query) || channel.group.toLowerCase().includes(query)
+      );
     });
   }
 
-  function createThumbFallback(name) {
-    const span = document.createElement('span');
-    span.className = 'channel-thumb-fallback';
-    span.textContent = (name || '?').slice(0, 2).toUpperCase();
-    return span;
+  function dropMissingCategory() {
+    if (state.selectedCategory && !state.channels.some((ch) => ch.group === state.selectedCategory)) {
+      state.selectedCategory = null;
+    }
   }
 
-  function createChannelItem(ch) {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function createButton(className, onClick) {
+    const btn = el('button', className);
     btn.type = 'button';
-    btn.className = 'channel-item';
-    btn.dataset.url = ch.url;
-    btn.setAttribute('role', 'option');
-    if (state.activeChannel?.url === ch.url) {
-      btn.classList.add('active');
-      btn.setAttribute('aria-selected', 'true');
-    }
-
-    const num = document.createElement('span');
-    num.className = 'channel-num';
-    num.textContent = ch.chno;
-
-    let thumb;
-    if (ch.logo) {
-      thumb = document.createElement('img');
-      thumb.className = 'channel-thumb';
-      thumb.loading = 'lazy';
-      thumb.alt = '';
-      thumb.src = ch.logo;
-      thumb.onerror = () => {
-        const fallback = createThumbFallback(ch.name);
-        thumb.replaceWith(fallback);
-      };
-    } else {
-      thumb = createThumbFallback(ch.name);
-    }
-
-    const meta = document.createElement('span');
-    meta.className = 'channel-meta';
-
-    const name = document.createElement('span');
-    name.className = 'channel-name';
-    name.textContent = ch.name;
-
-    const subRow = document.createElement('span');
-    subRow.className = 'channel-sub-row';
-
-    const groupLabel = document.createElement('span');
-    groupLabel.className = 'channel-group-label';
-    groupLabel.textContent = ch.group;
-
-    const formatPill = document.createElement('span');
-    formatPill.className = 'micro-tag';
-    formatPill.textContent = ch.format;
-
-    subRow.append(groupLabel, formatPill);
-    if (ch.clearKeys) {
-      const drmPill = document.createElement('span');
-      drmPill.className = 'micro-tag micro-tag-drm';
-      drmPill.textContent = 'ClearKey';
-      subRow.appendChild(drmPill);
-    }
-
-    meta.append(name, subRow);
-    btn.append(num, thumb, meta);
-    btn.addEventListener('click', () => playChannel(ch));
-    li.appendChild(btn);
-    return li;
-  }
-
-  function getCategoryIconSvg(catName) {
-    const lower = (catName || '').toLowerCase();
-    if (catName === ALL_CHANNELS_CATEGORY) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
-    }
-    if (lower.includes('cricket') || lower.includes('willow')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
-    }
-    if (lower.includes('football') || lower.includes('soccer') || lower.includes('sport')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2.2-1.1 3.5h-3.8L9 9.2 12 7Z"/><path d="M12 3v4"/><path d="m20.5 9-5.5.2"/><path d="m3.5 9 5.5.2"/><path d="m6.5 19 3.6-6.3"/><path d="m17.5 19-3.6-6.3"/></svg>';
-    }
-    if (lower.includes('sony')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><polygon points="10 8.5 15 11 10 13.5" fill="currentColor" stroke="none"/></svg>';
-    }
-    if (lower.includes('hot')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q1 4 4 6.5t3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6Z"/></svg>';
-    }
-    if (lower.includes('live') || lower.includes('event')) {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>';
-  }
-
-  function createCategoryIcon(catName) {
-    const span = document.createElement('span');
-    span.className = 'category-icon';
-    span.setAttribute('aria-hidden', 'true');
-    span.innerHTML = getCategoryIconSvg(catName);
-    return span;
-  }
-
-  function createCategoryCard(cat, onSelect) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = cat.name === ALL_CHANNELS_CATEGORY ? 'category-row featured' : 'category-row';
-
-    const main = document.createElement('span');
-    main.className = 'category-row-main';
-
-    const icon = createCategoryIcon(cat.name);
-
-    const name = document.createElement('span');
-    name.className = 'category-row-name';
-    name.textContent = cat.name;
-
-    const count = document.createElement('span');
-    count.className = 'category-row-count';
-    count.textContent = `${cat.count} ${cat.count === 1 ? 'channel' : 'channels'}`;
-
-    main.append(icon, name);
-    btn.append(main, count);
-    btn.addEventListener('click', () => onSelect(cat.name));
+    btn.addEventListener('click', onClick);
     return btn;
   }
 
+  function createThumb(match) {
+    const fallback = () => el('span', 'channel-thumb-fallback', (match.title || '?').slice(0, 2).toUpperCase());
+    if (!match.logo) return fallback();
+    const img = el('img', 'channel-thumb');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = match.logo;
+    img.onerror = () => img.replaceWith(fallback());
+    return img;
+  }
+
+  function createTeams(match) {
+    const wrap = el('span', match.teams ? 'teams' : 'teams teams-single');
+    if (match.teams) {
+      wrap.append(el('span', 'team', match.teams[0]), el('span', 'versus', 'vs'), el('span', 'team', match.teams[1]));
+    } else {
+      wrap.append(el('span', 'team', match.title));
+    }
+    return wrap;
+  }
+
+  function createSourceButton(match, source) {
+    const btn = createButton('source-btn', () => playChannel(source.channel));
+    btn.textContent = source.label;
+    btn.setAttribute('aria-label', `${match.title}, ${source.label}`);
+    return btn;
+  }
+
+  function createSourceRow(match) {
+    const row = el('div', 'source-row');
+    row.append(...match.sources.map((source) => createSourceButton(match, source)));
+    return row;
+  }
+
+  function createMatchCard(match) {
+    const card = el('article', 'match-card');
+    const main = createButton('match-main', () => playChannel(getPrimaryChannel(match)));
+    main.setAttribute('aria-label', `Watch ${match.title}`);
+    const top = el('span', 'match-top');
+    top.append(createThumb(match));
+    if (match.sources.length === 1 && match.sources[0].label) {
+      top.append(el('span', 'match-source', match.sources[0].label));
+    }
+    main.append(top, createTeams(match));
+    card.append(main);
+    if (match.sources.length > 1) card.append(createSourceRow(match));
+    return card;
+  }
+
+  function createFeaturedBoard(match) {
+    const board = el('article', 'board');
+    const main = createButton('board-main', () => playChannel(getPrimaryChannel(match)));
+    main.setAttribute('aria-label', `Watch ${match.title}`);
+    main.append(createTeams(match), el('span', 'watch-cue', 'Watch now'));
+    board.append(main);
+    if (match.sources.length > 1) board.append(createSourceRow(match));
+    return board;
+  }
+
+  function createEmptyState(tag, message, input, onClear) {
+    const empty = el(tag, 'channel-empty');
+    empty.append(el('p', '', message));
+    if (input.value.trim()) {
+      const clearBtn = createButton('btn-outline', () => {
+        input.value = '';
+        onClear();
+        input.focus();
+      });
+      clearBtn.textContent = 'Clear search';
+      empty.append(clearBtn);
+    }
+    return empty;
+  }
+
+  function selectCategory(name) {
+    state.selectedCategory = name;
+    pushNavState(name ? 'category' : 'home', name, null, true);
+    render();
+  }
+
+  function renderCategoryChips() {
+    const chips = [{ name: '', count: state.matches.length }, ...getCategories()];
+    const signature = JSON.stringify(chips);
+    // Rebuild only when the list changes, so keyboard focus survives a click.
+    if (els.categoryChips.dataset.signature !== signature) {
+      els.categoryChips.dataset.signature = signature;
+      els.categoryChips.replaceChildren(
+        ...chips.map(({ name, count }) => {
+          const chip = createButton('chip', () => selectCategory(name || null));
+          chip.dataset.category = name;
+          chip.append(el('span', '', name || 'All'), el('span', 'chip-count', String(count)));
+          return chip;
+        })
+      );
+    }
+    for (const chip of els.categoryChips.children) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.category === (state.selectedCategory || '')));
+    }
+  }
+
   function renderBrowseView() {
+    if (state.channels.length === 0) return; // keep the loading placeholders
+    dropMissingCategory();
+    renderCategoryChips();
+
     const rawQuery = els.browseSearch.value.trim();
-    const query = rawQuery.toLowerCase();
-    const categories = getCategories();
-    const groupCount = Math.max(0, categories.length - 1);
+    const matches = getFilteredMatches(rawQuery.toLowerCase());
+    const streamCount = matches.reduce((sum, m) => sum + m.sources.length, 0);
+    els.browseLead.textContent = rawQuery
+      ? `${pluralize(matches.length, 'result', 'results')} for "${rawQuery}"`
+      : `${pluralize(matches.length, 'event', 'events')}, ${pluralize(streamCount, 'stream', 'streams')}`;
 
-    if (state.selectedCategory && !categories.some((c) => c.name === state.selectedCategory)) {
-      state.selectedCategory = null;
-    }
-
-    const showingChannels = Boolean(state.selectedCategory || query);
-    els.browseView.classList.toggle('showing-channels', showingChannels);
-    els.browseBackBtn.classList.toggle('hidden', !state.selectedCategory);
-    els.browseTitle.textContent = state.selectedCategory
-      ? state.selectedCategory
-      : query
-        ? 'Search results'
-        : 'Channels';
-
-    els.categoryGrid.classList.toggle('hidden', showingChannels);
-    els.browseChannelList.classList.toggle('hidden', !showingChannels);
-
-    if (!showingChannels) {
-      if (els.browseLead) {
-        els.browseLead.textContent = state.channels.length
-          ? `${groupCount} ${groupCount === 1 ? 'category' : 'categories'}, ${state.channels.length} live feeds`
-          : 'Loading channels…';
-      }
-
-      els.categoryGrid.innerHTML = '';
-      if (categories.length === 0) {
-        const frag = document.createDocumentFragment();
-        for (let i = 0; i < 5; i++) {
-          const row = document.createElement('div');
-          row.className = 'skeleton-row';
-          row.setAttribute('aria-hidden', 'true');
-          row.innerHTML = '<span class="skeleton-line wide"></span><span class="skeleton-line short"></span>';
-          frag.appendChild(row);
-        }
-        els.categoryGrid.appendChild(frag);
-        return;
-      }
-
-      const frag = document.createDocumentFragment();
-      for (const cat of categories) {
-        frag.appendChild(createCategoryCard(cat, (catName) => {
-          state.selectedCategory = catName;
-          pushNavState('category', catName, null, false);
-          render();
-        }));
-      }
-      els.categoryGrid.appendChild(frag);
+    if (matches.length === 0) {
+      els.featuredSlot.replaceChildren();
+      els.matchGrid.replaceChildren(
+        createEmptyState('div', rawQuery ? `Nothing matches "${rawQuery}".` : 'Nothing is on in this category right now.', els.browseSearch, renderBrowseView)
+      );
       return;
     }
 
-    const filtered = getFilteredChannels(query);
+    // The event with the most sources gets the big board.
+    const featured = rawQuery
+      ? null
+      : matches.reduce((best, m) => (m.sources.length > best.sources.length ? m : best));
+    els.featuredSlot.replaceChildren(...(featured ? [createFeaturedBoard(featured)] : []));
+    els.matchGrid.replaceChildren(...matches.filter((m) => m !== featured).map(createMatchCard));
+  }
 
-    if (els.browseLead) {
-      if (query) {
-        els.browseLead.textContent = `${filtered.length} matching ${filtered.length === 1 ? 'channel' : 'channels'} for "${rawQuery}"`;
-      } else {
-        els.browseLead.textContent = `${filtered.length} ${filtered.length === 1 ? 'channel' : 'channels'}`;
-      }
-    }
-
-    els.browseChannelList.innerHTML = '';
-    if (filtered.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'channel-empty';
-      const msg = document.createElement('p');
-      msg.textContent = query
-        ? `No channels match "${rawQuery}".`
-        : 'No channels are available in this category right now.';
-      empty.appendChild(msg);
-      if (query) {
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'btn-outline';
-        clearBtn.textContent = 'Clear search';
-        clearBtn.addEventListener('click', () => {
-          els.browseSearch.value = '';
-          renderBrowseView();
-          els.browseSearch.focus();
-        });
-        empty.appendChild(clearBtn);
-      }
-      els.browseChannelList.appendChild(empty);
-      return;
-    }
-
-    const frag = document.createDocumentFragment();
-    for (const ch of filtered) {
-      frag.appendChild(createChannelItem(ch));
-    }
-    els.browseChannelList.appendChild(frag);
+  function createGuideItem(match, isActive) {
+    const li = el('li');
+    const btn = createButton(isActive ? 'channel-item active' : 'channel-item', () => {
+      if (!isActive) playChannel(getPrimaryChannel(match));
+    });
+    if (isActive) btn.setAttribute('aria-current', 'true');
+    const meta = el('span', 'channel-meta');
+    const detail = match.sources.length > 1
+      ? pluralize(match.sources.length, 'source', 'sources')
+      : match.sources[0].label || match.sources[0].channel.group;
+    meta.append(el('span', 'channel-name', match.title), el('span', 'channel-group-label', detail));
+    btn.append(createThumb(match), meta);
+    li.append(btn);
+    return li;
   }
 
   function renderSidebar() {
+    dropMissingCategory();
     const rawQuery = els.searchInput.value.trim();
-    const query = rawQuery.toLowerCase();
-    const categories = getCategories();
+    const matches = getFilteredMatches(rawQuery.toLowerCase());
+    const activeMatch = findMatchForChannel(state.activeChannel);
+    els.sidebarBackBtn.classList.toggle('hidden', !state.selectedCategory);
+    els.sidebarHeading.textContent = rawQuery ? 'Search results' : state.selectedCategory || 'Also on now';
 
-    if (state.selectedCategory && !categories.some((c) => c.name === state.selectedCategory)) {
-      state.selectedCategory = null;
-    }
-
-    const showingCategories = !state.selectedCategory && !query;
-    els.sidebarBackBtn.classList.toggle('hidden', showingCategories);
-    if (els.sidebarHeading) {
-      els.sidebarHeading.textContent = query
-        ? 'Search results'
-        : state.selectedCategory || 'Categories';
-    }
-    els.channelList.innerHTML = '';
-
-    if (showingCategories) {
-      const frag = document.createDocumentFragment();
-      for (const cat of categories) {
-        const li = document.createElement('li');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'channel-item';
-
-        const icon = createCategoryIcon(cat.name);
-
-        const meta = document.createElement('span');
-        meta.className = 'channel-meta';
-
-        const name = document.createElement('span');
-        name.className = 'channel-name';
-        name.textContent = cat.name;
-
-        const count = document.createElement('span');
-        count.className = 'sidebar-cat-count';
-        count.textContent = String(cat.count);
-
-        meta.appendChild(name);
-        btn.append(icon, meta, count);
-        btn.addEventListener('click', () => {
-          state.selectedCategory = cat.name;
-          renderSidebar();
-        });
-        li.appendChild(btn);
-        frag.appendChild(li);
-      }
-      els.channelList.appendChild(frag);
+    if (matches.length === 0) {
+      els.channelList.replaceChildren(
+        createEmptyState('li', rawQuery ? `Nothing matches "${rawQuery}".` : 'Nothing else is on right now.', els.searchInput, renderSidebar)
+      );
       return;
     }
+    const hadFocus = els.channelList.contains(document.activeElement);
+    els.channelList.replaceChildren(...matches.map((m) => createGuideItem(m, m === activeMatch)));
+    if (hadFocus) els.channelList.querySelector('.active')?.focus({ preventScroll: true });
+  }
 
-    const filtered = getFilteredChannels(query);
-
-    if (filtered.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'channel-empty';
-      const msg = document.createElement('p');
-      msg.textContent = query ? `No channels match "${rawQuery}".` : 'No channels available.';
-      empty.appendChild(msg);
-      if (query) {
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'btn-outline';
-        clearBtn.textContent = 'Clear filter';
-        clearBtn.addEventListener('click', () => {
-          els.searchInput.value = '';
-          renderSidebar();
-          els.searchInput.focus();
-        });
-        empty.appendChild(clearBtn);
-      }
-      els.channelList.appendChild(empty);
-      return;
+  function renderSourceSwitch() {
+    const match = findMatchForChannel(state.activeChannel);
+    const sources = match && match.sources.length > 1 ? match.sources : [];
+    els.sourceSwitch.classList.toggle('hidden', sources.length === 0);
+    const signature = JSON.stringify(sources.map((s) => [s.label, s.channel.url]));
+    if (els.sourceButtons.dataset.signature !== signature) {
+      els.sourceButtons.dataset.signature = signature;
+      els.sourceButtons.replaceChildren(
+        ...sources.map((s) => {
+          const btn = createSourceButton(match, s);
+          btn.dataset.url = s.channel.url;
+          return btn;
+        })
+      );
     }
-
-    const frag = document.createDocumentFragment();
-    for (const ch of filtered) {
-      frag.appendChild(createChannelItem(ch));
+    for (const btn of els.sourceButtons.children) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.url === state.activeChannel?.url));
     }
-    els.channelList.appendChild(frag);
   }
 
   function render() {
     els.channelCount.textContent = state.channels.length
-      ? `${state.channels.length} ${state.channels.length === 1 ? 'channel' : 'channels'}`
-      : 'Loading channels…';
-
-    const canGoBack = Boolean(state.activeChannel || state.selectedCategory);
-    els.topBackBtn.classList.toggle('hidden', !canGoBack);
+      ? pluralize(state.channels.length, 'stream', 'streams')
+      : 'Loading…';
+    els.topBackBtn.classList.toggle('hidden', !state.activeChannel);
 
     if (state.activeChannel) {
+      renderSourceSwitch();
       renderSidebar();
     } else {
       renderBrowseView();
@@ -1654,6 +1626,7 @@
       if (text !== state.rawPlaylist) {
         state.rawPlaylist = text;
         state.channels = parseM3U(text);
+        state.matches = buildMatches(state.channels);
 
         if (state.pendingShareKey) {
           const targetKey = state.pendingShareKey;
@@ -1687,7 +1660,7 @@
         const errEl = document.createElement('div');
         errEl.className = 'channel-empty';
         errEl.textContent = `Could not load playlist: ${err.message}`;
-        els.categoryGrid.replaceChildren(errEl);
+        els.matchGrid.replaceChildren(errEl);
       }
     } finally {
       state.isFetching = false;
@@ -1739,10 +1712,6 @@
       copyCurrentChannelLink();
     });
 
-    els.browseBackBtn.addEventListener('click', () => {
-      handleBackNavigation();
-    });
-
     els.sidebarBackBtn.addEventListener('click', () => {
       state.selectedCategory = null;
       els.searchInput.value = '';
@@ -1783,7 +1752,7 @@
           state.channels.find((c) => c.url === nav.channelUrl) ||
           findChannelByShareKey(nav.shareKey);
         if (ch) {
-          state.selectedCategory = nav.category || ch.group;
+          state.selectedCategory = nav.category || null;
           playChannel(ch, { syncHistory: false });
         } else {
           returnToCategoriesView({ keepCategory: true, syncHistory: false });

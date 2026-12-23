@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShowMo</title>
-  <meta name="theme-color" content="#0A0A0A" />
+  <meta name="theme-color" content="#0B0E0D" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Instrument+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="style.css" />
@@ -44,15 +44,8 @@
     <section class="browse-view" id="browseView">
       <div class="browse-header">
         <div class="browse-title-block">
-          <button type="button" id="browseBackBtn" class="btn-text btn-back hidden">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M19 12H5" />
-              <path d="m12 19-7-7 7-7" />
-            </svg>
-            <span>Categories</span>
-          </button>
-          <h1 class="browse-heading" id="browseTitle">Channels</h1>
-          <p class="browse-lead" id="browseLead">Select a category or search live feeds.</p>
+          <h1 class="browse-heading">On now</h1>
+          <p class="browse-lead" id="browseLead">Loading events…</p>
         </div>
 
         <div class="search-field browse-search-field">
@@ -63,23 +56,26 @@
           <input
             type="search"
             id="browseSearch"
-            placeholder="Search"
+            placeholder="Search teams or events"
             autocomplete="off"
-            aria-label="Search categories or channels"
+            aria-label="Search teams or events"
           />
           <kbd class="search-kbd" aria-hidden="true">/</kbd>
         </div>
       </div>
 
-      <div class="category-list" id="categoryGrid">
-        <div class="skeleton-row" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
-        <div class="skeleton-row" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
-        <div class="skeleton-row" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
-        <div class="skeleton-row" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
-        <div class="skeleton-row" aria-hidden="true"><span class="skeleton-line wide"></span><span class="skeleton-line short"></span></div>
+      <div class="chips" id="categoryChips" role="group" aria-label="Filter by category"></div>
+      <div id="featuredSlot"></div>
+      <div class="match-grid" id="matchGrid">
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
       </div>
-
-      <ul class="browse-channel-list hidden" id="browseChannelList" role="listbox" aria-label="Channels"></ul>
     </section>
 
     <main class="workspace hidden" id="playerView">
@@ -98,6 +94,7 @@
               <span>Open in VLC</span>
             </button>
           </div>
+          <div class="tune-fx" id="tuneFx" aria-hidden="true"></div>
         </div>
 
         <div class="now-playing">
@@ -112,6 +109,11 @@
                 <span class="meta-text meta-drm hidden" id="activeDrm">ClearKey</span>
               </div>
             </div>
+          </div>
+
+          <div class="source-switch hidden" id="sourceSwitch" role="group" aria-label="Stream source">
+            <span class="source-switch-label">Source</span>
+            <div class="source-row" id="sourceButtons"></div>
           </div>
 
           <div class="now-actions">
@@ -155,16 +157,16 @@
               <span id="shareBtnLabel">Copy link</span>
             </button>
 
-            <button type="button" id="backToCategoriesBtn" class="btn-outline">Categories</button>
+            <button type="button" id="backToCategoriesBtn" class="btn-outline">All events</button>
           </div>
         </div>
       </section>
 
-      <aside class="sidebar" aria-label="Channel guide">
+      <aside class="sidebar" aria-label="Other events">
         <div class="sidebar-header">
           <div class="sidebar-top-row">
-            <span class="sidebar-heading" id="sidebarHeading">Channels</span>
-            <button type="button" id="sidebarBackBtn" class="btn-inline hidden">All categories</button>
+            <span class="sidebar-heading" id="sidebarHeading">Also on now</span>
+            <button type="button" id="sidebarBackBtn" class="btn-inline hidden">Show all</button>
           </div>
           <div class="search-field sidebar-search-field">
             <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -174,15 +176,15 @@
             <input
               type="search"
               id="searchInput"
-              placeholder="Filter"
+              placeholder="Search"
               autocomplete="off"
-              aria-label="Filter channels"
+              aria-label="Search events"
             />
             <kbd class="search-kbd" aria-hidden="true">/</kbd>
           </div>
         </div>
 
-        <ul class="channel-list" id="channelList" role="listbox" aria-label="Channels"></ul>
+        <ul class="channel-list" id="channelList"></ul>
       </aside>
     </main>
   </div>
