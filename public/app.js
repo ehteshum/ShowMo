@@ -1402,9 +1402,9 @@
     return wrap;
   }
 
-  function createSourceButton(match, source) {
+  function createSourceButton(match, source, text = source.label) {
     const btn = createButton('source-btn', () => playChannel(source.channel));
-    btn.textContent = source.label;
+    btn.textContent = text;
     btn.setAttribute('aria-label', `${match.title}, ${source.label}`);
     return btn;
   }
@@ -1415,18 +1415,30 @@
     return row;
   }
 
+  // "HOP S1" / "HOP S2" -> "S1" / "S2". Returns null when the names don't fit a list row.
+  function getShortLabels(match) {
+    if (match.sources.length > 3) return null;
+    const labels = match.sources.map((s) => s.label.match(/\bS\d+$/i)?.[0].toUpperCase());
+    return labels.every(Boolean) && new Set(labels).size === labels.length ? labels : null;
+  }
+
   function createMatchCard(match) {
     const card = el('article', 'match-card');
     const main = createButton('match-main', () => playChannel(getPrimaryChannel(match)));
     main.setAttribute('aria-label', `Watch ${match.title}`);
-    const top = el('span', 'match-top');
-    top.append(createThumb(match));
-    if (match.sources.length === 1 && match.sources[0].label) {
-      top.append(el('span', 'match-source', match.sources[0].label));
-    }
-    main.append(top, createTeams(match));
+    main.append(createThumb(match), createTeams(match));
     card.append(main);
-    if (match.sources.length > 1) card.append(createSourceRow(match));
+
+    if (match.sources.length > 1) {
+      const shortLabels = getShortLabels(match);
+      if (shortLabels) {
+        const row = el('div', 'source-row');
+        row.append(...match.sources.map((s, i) => createSourceButton(match, s, shortLabels[i])));
+        card.append(row);
+      } else {
+        main.append(el('span', 'match-note', `${match.sources.length} sources`));
+      }
+    }
     return card;
   }
 
